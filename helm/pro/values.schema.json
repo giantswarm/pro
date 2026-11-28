@@ -7,6 +7,60 @@
             "type": "object",
             "additionalProperties": false
         },
+        "app": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "callers": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "audience": {
+                            "type": "string"
+                        },
+                        "issuer": {
+                            "type": "string"
+                        },
+                        "subjects": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "graphqlPointsPerMinute": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "laneAddress": {
+                    "type": "string"
+                },
+                "owner": {
+                    "type": "string"
+                },
+                "privateKeySecret": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "key": {
+                            "type": "string"
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "restPointsPerMinute": {
+                    "type": "integer"
+                }
+            }
+        },
         "baseDomain": {
             "type": "string"
         },
@@ -73,6 +127,9 @@
         },
         "externalDNSIP": {
             "type": "string"
+        },
+        "extraContainers": {
+            "type": "array"
         },
         "fullnameOverride": {
             "type": "string"
@@ -250,6 +307,9 @@
             "properties": {
                 "type": {
                     "type": "string"
+                },
+                "extraPorts": {
+                    "type": "array"
                 },
                 "port": {
                     "type": "integer"

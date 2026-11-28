@@ -101,6 +101,7 @@ each call.
 - `GITHUB_APP_SLUG` (optional, bearer-only mode): the slug of the GitHub App whose user access tokens alone are accepted (`giantswarm-pro`, pro's own App, installed on every repository of the organization). Every write is then the person's own, capped by that App's permissions on the repository at hand; a token of another App, an OAuth App or a PAT is answered 401.
 - `HTTP_PORT` (optional): Port for HTTP transport (default: 8080).
 - `PRO_EXTRA_BOARDS` (optional): JSON object of further boards to serve next to the built-in ones; see [Extra boards](docs/extra-boards.md).
+- `PRO_APP_ID` and the other `PRO_APP_*` / `PRO_FORGE_*` variables (optional): App mode, acting as an organization's own GitHub App instead of a person, for unattended runs; see [App mode](docs/app-mode.md) and [The forge lane](docs/forge-lane.md).
 - `PRO_VERSION` (set by the Helm chart): the version the server reports in its startup log and MCP `serverInfo`, the image tag the chart deploys. Unset, the server reports the `package.json` version, which the npm package carries from its release tag; a checkout reports `0.0.0-dev`.
 
 ## Transport Modes

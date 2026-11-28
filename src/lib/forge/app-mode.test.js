@@ -1,0 +1,345 @@
+/**
+ * App mode end to end against a fake GitHub: pro's MCP server as the
+ * organization's App, through its lanes. No person's token exists here and
+ * nothing is written to GitHub.
+ */
+
+import { describe, it, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { FakeGitHub, appKeyPair } from './fake-github.test.js';
+
+// An extra board on a user account, read when the modules load.
+process.env.PRO_EXTRA_BOARDS = JSON.stringify({ mine: { id: 'PVT_userboard', number: 5, owner: 'octocat', name: 'My Board' } });
+delete process.env.GITHUB_API_TOKEN;
+
+const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+const { createMCPServer, PRIORITY_META_KEY } = await import('../mcp/server.js');
+const { tools } = await import('../mcp/tools.js');
+const { Forge, forgeConfigFromEnv } = await import('./forge.js');
+const { startLaneServer, parseLaneAddress } = await import('./lane-server.js');
+
+const ROADMAP = { owner: 'giantswarm', number: 273, nodeId: 'PVT_kwDOAHNM9M4ABvWx' };
+const option = (id, raw) => ({ id, name: { raw, html: raw }, description: { raw: '', html: '' }, color: 'GRAY' });
+const FIELDS = [
+  { id: 1, name: 'Title', data_type: 'title' },
+  { id: 2, name: 'Status', data_type: 'single_select', options: [option('s1', 'Backlog 📦'), option('s2', 'Up Next ➡️'), option('s3', 'In Progress ⛏️')] },
+  { id: 3, name: 'Team', data_type: 'single_select', options: [option('t1', 'Bumblebee🐝'), option('t2', 'Honey Badger')] },
+  { id: 4, name: 'Kind', data_type: 'single_select', options: [option('k1', 'Story 📑'), option('k2', 'Task 🗒️'), option('k3', 'Feature 💫'), option('k4', 'Bug 🐞'), option('k5', 'Epic 🎯')] },
+  { id: 5, name: 'Priority', data_type: 'single_select', options: [option('p0', 'P0'), option('p1', 'P1'), option('p2', 'P2')] },
+  { id: 6, name: 'Severity', data_type: 'single_select', options: [option('v1', 'High'), option('v2', 'Low')] }
+];
+const UP_NEXT = { filters: { Team: 'Bumblebee🐝', Status: 'Up Next ➡️', Kind: 'Story 📑,Task 🗒️,Feature 💫,Bug 🐞' }, limit: 0 };
+
+let github;
+let dir;
+const apps = {};
+
+async function app(id, slug) {
+  const { publicKey, privateKey } = appKeyPair();
+  github.addApp({ id, slug, publicKey });
+  const keyFile = join(dir, `${slug}.pem`);
+  await writeFile(keyFile, privateKey, { mode: 0o600 });
+  apps[slug] = { id, keyFile };
+  return apps[slug];
+}
+
+function forgeOf(slug, options = {}) {
+  return new Forge({ appId: apps[slug].id, privateKeyFile: apps[slug].keyFile, homeOwner: 'giantswarm', apiUrl: github.url, ...options });
+}
+
+async function connect(forge) {
+  const server = createMCPServer({ forge });
+  const client = new Client({ name: 'test', version: '0' });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+  return client;
+}
+
+describe('App mode', () => {
+  let roadmap;
+
+  before(async () => {
+    github = await new FakeGitHub().start();
+    dir = await mkdtemp(join(tmpdir(), 'pro-app-mode-'));
+    await app(41, 'bumblebee-forge');
+    await app(42, 'graveler-forge');
+    github.install({ appId: 41, id: 4101, account: 'giantswarm' });
+    github.install({ appId: 42, id: 4201, account: 'giantswarm' });
+    github.install({ appId: 41, id: 4102, account: 'octocat', type: 'User', permissions: { organization_projects: 'read', issues: 'write' } });
+
+    roadmap = github.addBoard({ ...ROADMAP, fields: FIELDS });
+    for (let n = 1; n <= 103; n++) {
+      github.addIssue(`giantswarm/roadmap#${n}`);
+      github.addItem(roadmap, `giantswarm/roadmap#${n}`, { Status: 'Up Next ➡️', Team: 'Bumblebee🐝', Kind: 'Story 📑', Priority: 'P1' });
+    }
+    github.addIssue('giantswarm/roadmap#200');
+    github.addItem(roadmap, 'giantswarm/roadmap#200', { Status: 'Backlog 📦', Team: 'Bumblebee🐝', Kind: 'Story 📑' });
+    github.addIssue('giantswarm/roadmap#201');
+    github.addItem(roadmap, 'giantswarm/roadmap#201', { Status: 'Up Next ➡️', Team: 'Honey Badger', Kind: 'Story 📑' });
+  });
+
+  after(async () => {
+    await github.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    github.requests = [];
+  });
+
+  it('lists the board as the App from the board filter, with structured entries', async () => {
+    const client = await connect(forgeOf('bumblebee-forge'));
+    const result = await client.callTool({ name: 'list_issues', arguments: { board: 'roadmap', ...UP_NEXT } });
+    assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
+    const value = result.structuredContent;
+    assert.strictEqual(value.count, 103);
+    assert.deepStrictEqual(JSON.parse(result.content[0].text), value);
+    const first = value.issues[0];
+    assert.strictEqual(first.issue, 'https://github.com/giantswarm/roadmap/issues/1');
+    assert.strictEqual(first.status, 'Up Next ➡️');
+    assert.strictEqual(first.closed, false);
+    assert.strictEqual(first.claim, null);
+    assert.strictEqual(first.assignee, '');
+    assert.deepStrictEqual(first.priority, { name: 'P1', index: 1 });
+    assert.strictEqual(first.updatedAt, '2026-11-21T00:00:00Z', 'the later of issue and item update');
+
+    // Every GitHub call was the App's: JWT for App endpoints, the
+    // installation's token for the rest, never a person's.
+    for (const request of github.requests) {
+      if (request.path.startsWith('/app') || request.path.endsWith('/installation')) {
+        assert.match(request.auth, /^Bearer ey/, `${request.method} ${request.path}`);
+      } else {
+        assert.strictEqual(request.installation, 4101, `${request.method} ${request.path} carried ${request.auth}`);
+      }
+    }
+    const items = github.requestsTo(/^GET \/orgs\/giantswarm\/projectsV2\/273\/items$/);
+    assert.strictEqual(items.length, 2, 'two pages of 100');
+    assert.strictEqual(new URLSearchParams(items[0].search).get('q'),
+      'team:"Bumblebee🐝" status:"Up Next ➡️" kind:"Story 📑","Task 🗒️","Feature 💫","Bug 🐞"');
+    const mint = github.requestsTo(/^POST \/app\/installations\/4101\/access_tokens$/)[0];
+    assert.deepStrictEqual(JSON.parse(mint.body).permissions, { issues: 'read', organization_projects: 'read', metadata: 'read', pull_requests: 'read' },
+      'with writes off the token can only read');
+    assert.ok(result._meta.nextPollMs >= 10_000);
+    assert.deepStrictEqual(result._meta.forge, { rest: 3, graphql: 0 }, 'fields and two pages');
+  });
+
+  it('answers an unchanged board from 304s that cost no primary budget', async () => {
+    const client = await connect(forgeOf('bumblebee-forge'));
+    await client.callTool({ name: 'list_issues', arguments: UP_NEXT });
+    const before = github.budget.get(4101).core;
+    github.requests = [];
+
+    const again = await client.callTool({ name: 'list_issues', arguments: UP_NEXT });
+    assert.strictEqual(again.structuredContent.count, 103);
+    const pages = github.requestsTo(/projectsV2\/273\/items$/);
+    assert.deepStrictEqual(pages.map(p => p.status), [304, 304]);
+    assert.ok(pages.every(p => p.ifNoneMatch), 'conditional');
+    assert.strictEqual(github.budget.get(4101).core, before, 'no primary budget spent');
+    assert.strictEqual(github.requestsTo(/\/fields$/).length, 0, 'the field list is reused');
+    assert.strictEqual(github.requestsTo(/access_tokens$/).length, 0, 'the token is reused, not minted per call');
+  });
+
+  it('reads the issue by its URL: Status, priority, parent, open blockers and the claim', async () => {
+    const ref = 'giantswarm/roadmap#300';
+    github.addIssue('giantswarm/epics#1', { assignees: [{ login: 'epic-owner' }] });
+    github.addIssue('giantswarm/roadmap#301', { state: 'open', title: 'Open blocker' });
+    github.addIssue('giantswarm/roadmap#302', { state: 'closed', title: 'Closed blocker' });
+    github.addIssue(ref, {
+      parent_issue_url: `${github.url}/repos/giantswarm/epics/issues/1`,
+      issue_dependencies_summary: { blocked_by: 1, total_blocked_by: 2, blocking: 0, total_blocking: 0 }
+    });
+    github.blockedBy.set(ref, ['giantswarm/roadmap#301', 'giantswarm/roadmap#302']);
+    github.addItem(roadmap, ref, { Status: 'In Progress ⛏️', Priority: 'P0' }, { id: 7300 });
+    // A person copying a marker, then two Apps' claims: the lowest App comment wins.
+    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"bumblebee"} -->' });
+    github.addComment(ref, { body: 'Claimed.\n<!-- forge-claim {"installation":4201,"organization":"graveler","runner":"r9","host":"h9"} -->', user: { login: 'graveler-forge[bot]', type: 'Bot' }, appId: 42 });
+    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"bumblebee","runner":"r1","host":"h1"} -->', user: { login: 'bumblebee-forge[bot]', type: 'Bot' }, appId: 41 });
+
+    const client = await connect(forgeOf('bumblebee-forge'));
+    const result = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: `https://github.com/${ref.replace('#', '/issues/')}` } });
+    assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
+    const issue = result.structuredContent;
+    assert.strictEqual(issue.issue, 'https://github.com/giantswarm/roadmap/issues/300');
+    assert.strictEqual(issue.itemId, 'PVTI_7300');
+    assert.strictEqual(issue.status, 'In Progress ⛏️');
+    assert.deepStrictEqual(issue.priority, { name: 'P0', index: 0 });
+    assert.deepStrictEqual(issue.parent, { issue: 'https://github.com/giantswarm/epics/issues/1', assignee: 'epic-owner' });
+    assert.deepStrictEqual(issue.openBlockedBy, [{ issue: 'https://github.com/giantswarm/roadmap/issues/301', title: 'Open blocker' }]);
+    assert.strictEqual(issue.claim.ours, false);
+    assert.strictEqual(issue.claim.organization, 'graveler');
+    assert.strictEqual(issue.claim.runner, 'r9');
+    assert.strictEqual(issue.claim.claims, 2, 'the person\'s marker does not count');
+    assert.strictEqual(issue.closedByApp, false);
+    assert.strictEqual(github.requestsTo(/^POST \/graphql$/).length, 1, 'the item number, once');
+
+    // The next poll: no GraphQL, nothing re-read in full, comments not re-read.
+    github.requests = [];
+    const again = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: 'giantswarm/roadmap#300' } });
+    assert.deepStrictEqual(again.structuredContent, issue);
+    assert.strictEqual(github.requestsTo(/^POST \/graphql$/).length, 0);
+    assert.strictEqual(github.requestsTo(/\/comments$/).length, 0);
+    assert.ok(github.requests.every(r => r.status === 304), github.requests.map(r => `${r.path} ${r.status}`).join(', '));
+  });
+
+  it('says ours for its own claim, and closedByApp when its App closed the issue', async () => {
+    const ref = 'giantswarm/roadmap#310';
+    github.addIssue(ref, { state: 'closed', closed_by: { login: 'bumblebee-forge[bot]', type: 'Bot' } });
+    github.addItem(roadmap, ref, { Status: 'Up Next ➡️' });
+    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"bumblebee"} -->', user: { login: 'bumblebee-forge[bot]', type: 'Bot' }, appId: 41 });
+    const client = await connect(forgeOf('bumblebee-forge'));
+    const { structuredContent: issue } = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: ref } });
+    assert.strictEqual(issue.claim.ours, true);
+    assert.strictEqual(issue.closed, true);
+    assert.strictEqual(issue.closedByApp, true);
+    assert.strictEqual(issue.parent, null);
+    assert.deepStrictEqual(issue.openBlockedBy, []);
+  });
+
+  it('keeps writes listed, with their write annotations, and refuses to run them', async () => {
+    const client = await connect(forgeOf('bumblebee-forge'));
+    const { tools: listed } = await client.listTools();
+    assert.strictEqual(listed.length, tools.length);
+    assert.strictEqual(listed.find(t => t.name === 'update_issue_field').annotations.readOnlyHint, false);
+    const result = await client.callTool({ name: 'update_issue_field', arguments: { issueUrl: 'giantswarm/roadmap#1', fieldName: 'Status', value: 'Done' } });
+    assert.strictEqual(result.isError, true);
+    assert.match(result.content[0].text, /Writes are off/);
+    assert.strictEqual(github.requests.length, 0, 'no GitHub call at all');
+  });
+
+  it('takes the priority class from the call\'s _meta', async () => {
+    const client = await connect(forgeOf('bumblebee-forge'));
+    const bad = await client.callTool({ name: 'list_issues', arguments: UP_NEXT, _meta: { [PRIORITY_META_KEY]: 'urgent' } });
+    assert.strictEqual(bad.isError, true);
+    assert.match(bad.content[0].text, /Unknown priority class 'urgent'/);
+    const good = await client.callTool({ name: 'list_issues', arguments: UP_NEXT, _meta: { [PRIORITY_META_KEY]: 'starting' } });
+    assert.strictEqual(good.isError, undefined);
+  });
+
+  it('never shares a token, cache entry or queue between two organizations\' Apps', async () => {
+    const bumblebee = forgeOf('bumblebee-forge');
+    const graveler = forgeOf('graveler-forge');
+    const a = await connect(bumblebee);
+    const b = await connect(graveler);
+    await a.callTool({ name: 'list_issues', arguments: UP_NEXT });
+    const aRequests = github.requests.filter(r => r.token);
+    github.requests = [];
+    await b.callTool({ name: 'list_issues', arguments: UP_NEXT });
+    const bRequests = github.requests.filter(r => r.token);
+    assert.ok(aRequests.every(r => r.installation === 4101));
+    assert.ok(bRequests.every(r => r.installation === 4201));
+    assert.ok(bRequests.every(r => !r.ifNoneMatch), 'graveler\'s first read is not conditional on bumblebee\'s cache');
+    const [laneA] = bumblebee.lanes.values();
+    const [laneB] = graveler.lanes.values();
+    assert.notStrictEqual(laneA, laneB);
+
+    // One App rate-limited: the other's lane goes on.
+    github.failNext = { status: 429, message: 'secondary rate limit', headers: { 'retry-after': '60' } };
+    bumblebee.fieldsCache.clear();
+    const limited = await a.callTool({ name: 'list_issues', arguments: UP_NEXT });
+    assert.strictEqual(limited.isError, true);
+    assert.ok(laneA.state().pausedForMs > 0);
+    const other = await b.callTool({ name: 'list_issues', arguments: UP_NEXT });
+    assert.strictEqual(other.isError, undefined);
+    assert.strictEqual(laneB.state().pausedForMs, 0);
+  });
+
+  it('reads a board on a user account under /users', async () => {
+    const mine = github.addBoard({ owner: 'octocat', number: 5, nodeId: 'PVT_userboard', fields: FIELDS });
+    github.addIssue('octocat/notes#1');
+    github.addItem(mine, 'octocat/notes#1', { Status: 'Backlog 📦' });
+    const client = await connect(forgeOf('bumblebee-forge'));
+    const result = await client.callTool({ name: 'list_issues', arguments: { board: 'mine' } });
+    assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
+    assert.strictEqual(result.structuredContent.count, 1);
+    const reads = github.requestsTo(/projectsV2/);
+    assert.ok(reads.every(r => r.path.startsWith('/users/octocat/projectsV2/5') && r.installation === 4102));
+  });
+});
+
+describe('the lane endpoint', () => {
+  let server;
+  let lane;
+  let forge;
+
+  before(async () => {
+    github = await new FakeGitHub().start();
+    dir = await mkdtemp(join(tmpdir(), 'pro-lane-'));
+    await app(51, 'lane-forge');
+    github.install({ appId: 51, id: 5101, account: 'giantswarm' });
+    forge = forgeOf('lane-forge');
+    server = await startLaneServer(forge, '127.0.0.1:0');
+    lane = `http://127.0.0.1:${server.address().port}`;
+  });
+
+  after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await github.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('sends devctl\'s reads as the installation, never with the caller\'s credential', async () => {
+    const response = await fetch(`${lane}/repos/giantswarm/devctl/pulls?state=open`, { headers: { authorization: 'token a-person' } });
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers.get('x-forge-cache'), 'miss');
+    const seen = github.requestsTo(/\/pulls$/);
+    assert.strictEqual(seen.at(-1).installation, 5101);
+    assert.doesNotMatch(seen.at(-1).auth, /a-person/);
+    const again = await fetch(`${lane}/repos/giantswarm/devctl/pulls?state=open`);
+    assert.strictEqual(again.headers.get('x-forge-cache'), 'hit');
+  });
+
+  it('refuses writes, credential paths and requests without an account', async () => {
+    const before = github.requests.length;
+    const post = await fetch(`${lane}/repos/giantswarm/devctl/pulls`, { method: 'POST', body: '{}' });
+    assert.strictEqual(post.status, 403);
+    assert.strictEqual(post.headers.get('x-forge-lane-refused'), 'writes-off');
+    const mint = await fetch(`${lane}/app/installations/5101/access_tokens`, { method: 'POST', headers: { 'x-forge-owner': 'giantswarm' } });
+    assert.strictEqual(mint.headers.get('x-forge-lane-refused'), 'forbidden-path');
+    const graphql = await fetch(`${lane}/graphql`, { method: 'POST', body: JSON.stringify({ query: '{ viewer { login } }' }) });
+    assert.strictEqual(graphql.status, 400);
+    assert.strictEqual(graphql.headers.get('x-forge-lane-refused'), 'no-owner');
+    assert.strictEqual(github.requests.length, before, 'none reached GitHub');
+    const owned = await fetch(`${lane}/graphql`, { method: 'POST', headers: { 'x-forge-owner': 'giantswarm' }, body: JSON.stringify({ query: '{ viewer { login } }' }) });
+    assert.strictEqual(owned.status, 200);
+  });
+
+  it('answers the lane\'s numbers and paces devctl\'s observations', async () => {
+    const response = await fetch(`${lane}/_forge/lane?owner=giantswarm&observation=pr_wait%20giantswarm%2Fdevctl%237&restPoints=9`);
+    const state = await response.json();
+    assert.strictEqual(state.installation, 5101);
+    assert.strictEqual(state.restPointsPerMinute, 600);
+    assert.strictEqual(state.roundPoints.rest, 9);
+    assert.ok(state.nextPollMs >= 10_000);
+    assert.strictEqual(state.writes, false);
+  });
+
+  it('listens on loopback only', () => {
+    assert.throws(() => parseLaneAddress('0.0.0.0:8081'), /loopback/);
+    assert.deepStrictEqual(parseLaneAddress('127.0.0.1:8081'), { host: '127.0.0.1', port: 8081 });
+  });
+});
+
+describe('forgeConfigFromEnv', () => {
+  it('is off without PRO_APP_ID', () => {
+    assert.strictEqual(forgeConfigFromEnv({}), null);
+  });
+
+  it('refuses a person\'s token or OAuth next to the App', () => {
+    assert.throws(
+      () => forgeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', GITHUB_API_TOKEN: 'ghp_x' }),
+      /GITHUB_API_TOKEN must be unset/
+    );
+    assert.throws(() => forgeConfigFromEnv({ PRO_APP_ID: '1' }), /PRO_APP_PRIVATE_KEY_FILE.*PRO_APP_OWNER/);
+  });
+
+  it('reads the pace, capped at GitHub\'s secondary limits by the lane', () => {
+    const config = forgeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', PRO_FORGE_REST_POINTS_PER_MINUTE: '450' });
+    assert.strictEqual(config.restPointsPerMinute, 450);
+    assert.strictEqual(config.writes, false);
+  });
+});

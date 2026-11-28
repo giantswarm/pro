@@ -10,6 +10,7 @@
 
 import { graphql } from '@octokit/graphql';
 import { logger } from './logger.js';
+import { LaneCredential } from './forge/forge.js';
 
 /**
  * Resolve the GitHub token to use for a request.
@@ -19,6 +20,7 @@ import { logger } from './logger.js';
  * @throws {Error} - If no token is available
  */
 function resolveToken(token) {
+  if (token instanceof LaneCredential) return token;
   const resolved = token || process.env.GITHUB_API_TOKEN;
   if (!resolved) {
     throw new Error(
@@ -29,11 +31,16 @@ function resolveToken(token) {
 }
 
 /**
- * Create a GraphQL client authenticated with the given token.
- * @param {string} token - GitHub API token
+ * Create a GraphQL client authenticated with the given token. In App mode the
+ * "token" is the call's LaneCredential: requests go through the installation's
+ * lane, which sets the installation token (src/lib/forge).
+ * @param {string|LaneCredential} token - GitHub API token, or the call's lane credential
  * @returns {Function} - Configured graphql client
  */
 function createGraphQLClient(token) {
+  if (token instanceof LaneCredential) {
+    return graphql.defaults({ baseUrl: token.baseUrl, request: { fetch: token.fetch } });
+  }
   return graphql.defaults({
     headers: {
       authorization: `bearer ${token}`

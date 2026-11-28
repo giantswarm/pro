@@ -1,0 +1,246 @@
+/**
+ * App mode: pro acting on GitHub as one organization's GitHub App
+ * (docs/app-mode.md). The forge holds the App, one lane per installation,
+ * and hands each tool call a LaneCredential: the value the tools thread as
+ * their `token`, which sends every request through the lane of the account
+ * it touches.
+ */
+
+import { GitHubApp } from './app.js';
+import { Lane, LaneRefusal, PRIORITIES, DEFAULT_REST_POINTS_PER_MINUTE, DEFAULT_GRAPHQL_POINTS_PER_MINUTE } from './lane.js';
+
+export const DEFAULT_API_URL = 'https://api.github.com';
+
+/**
+ * The account a REST path belongs to, or null for a path without one.
+ * @param {string} path - Path below the API root, e.g. /repos/o/r/issues
+ */
+export function ownerOfPath(path) {
+  const match = /^\/(?:repos|orgs|users)\/([^/?#]+)/.exec(path);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+/** The forge: the App and its lanes. */
+export class Forge {
+  /**
+   * @param {Object} config
+   * @param {string} config.appId
+   * @param {string} config.privateKeyFile
+   * @param {string} config.homeOwner - The account the organization's App and boards live on
+   * @param {string} [config.apiUrl]
+   * @param {boolean} [config.writes]
+   * @param {number} [config.restPointsPerMinute]
+   * @param {number} [config.graphqlPointsPerMinute]
+   * @param {number} [config.cacheBytes]
+   * @param {Object} [config.clock]
+   * @param {Function} [config.fetch]
+   */
+  constructor(config) {
+    this.config = {
+      apiUrl: DEFAULT_API_URL,
+      writes: false,
+      restPointsPerMinute: DEFAULT_REST_POINTS_PER_MINUTE,
+      graphqlPointsPerMinute: DEFAULT_GRAPHQL_POINTS_PER_MINUTE,
+      ...config
+    };
+    this.apiUrl = this.config.apiUrl.replace(/\/+$/, '');
+    this.homeOwner = this.config.homeOwner;
+    this.writes = this.config.writes;
+    this.app = new GitHubApp({
+      appId: this.config.appId,
+      privateKeyFile: this.config.privateKeyFile,
+      apiUrl: this.apiUrl,
+      writes: this.writes,
+      fetch: this.config.fetch,
+      now: this.config.clock ? () => this.config.clock.now() : undefined
+    });
+    this.lanes = new Map();
+    // Board item numbers by issue, learnt from board reads: get_issue_details
+    // reads an item conditionally once it knows its number.
+    this.itemIndex = new Map();
+    // Claims by issue, valid while the issue's updatedAt and comment count stay.
+    this.claimCache = new Map();
+  }
+
+  /** The lane of an installation, created on first use. */
+  laneOf(installation) {
+    let lane = this.lanes.get(installation.id);
+    if (!lane) {
+      const { token, drop } = this.app.tokenProvider(installation);
+      lane = new Lane({
+        installationId: installation.id,
+        owner: installation.account,
+        apiUrl: this.apiUrl,
+        token,
+        dropToken: drop,
+        writes: this.writes,
+        restPointsPerMinute: this.config.restPointsPerMinute,
+        graphqlPointsPerMinute: this.config.graphqlPointsPerMinute,
+        cacheBytes: this.config.cacheBytes,
+        clock: this.config.clock,
+        fetch: this.config.fetch
+      });
+      lane.accountType = installation.accountType;
+      this.lanes.set(installation.id, lane);
+    }
+    return lane;
+  }
+
+  /**
+   * The lane for an account: its installation's, or the home installation's
+   * for reads of an account the App isn't installed on.
+   * @param {string} [owner] - Defaults to the home account
+   * @returns {Promise<{lane: Lane, installed: boolean}>}
+   */
+  async laneFor(owner = this.homeOwner) {
+    const installation = await this.app.installation(owner);
+    if (installation) return { lane: this.laneOf(installation), installed: true };
+    const home = await this.app.installation(this.homeOwner);
+    if (!home) {
+      throw new LaneRefusal('not-installed', `The App is not installed on ${this.homeOwner}, this forge server's home account`, { status: 403 });
+    }
+    return { lane: this.laneOf(home), installed: false };
+  }
+
+  /**
+   * The credential of one tool call.
+   * @param {Object} [options]
+   * @param {string} [options.priority] - One of PRIORITIES
+   * @param {string} [options.owner] - The account GraphQL requests go to
+   */
+  credential(options = {}) {
+    return new LaneCredential(this, options);
+  }
+}
+
+/**
+ * What a tool call in App mode threads as its `token`: a fetch for
+ * @octokit/graphql and @octokit/rest that sends each request through the
+ * lane of the account it touches. It counts the points its requests cost,
+ * per lane, for nextPollMs.
+ */
+export class LaneCredential {
+  constructor(forge, { priority, owner } = {}) {
+    if (priority !== undefined && !PRIORITIES.includes(priority)) {
+      throw new Error(`Unknown priority class '${priority}'; one of ${PRIORITIES.join(', ')}`);
+    }
+    this.forge = forge;
+    this.priority = priority;
+    this.owner = owner;
+    this.baseUrl = forge.apiUrl;
+    this.charged = new Map();
+    this.fetch = this.fetch.bind(this);
+  }
+
+  /** A Fetch API function: lane refusals come back as GitHub-shaped errors. */
+  async fetch(input, init = {}) {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    const method = (init.method || 'GET').toUpperCase();
+    const response = await this.send({ method, url: url.href, headers: init.headers, body: init.body });
+    const empty = response.status === 204 || response.status === 304 || method === 'HEAD';
+    return new Response(empty ? null : response.body, { status: response.status, headers: response.headers });
+  }
+
+  /**
+   * Send one request through the lane of the account it touches.
+   * @returns {Promise<{status: number, headers: Object, body: Buffer, cache: string}>}
+   */
+  async send({ method = 'GET', url, headers, body, priority, maxWaitMs }) {
+    const path = new URL(url).pathname.slice(new URL(this.baseUrl).pathname.replace(/\/$/, '').length);
+    const owner = ownerOfPath(path) ?? this.owner ?? this.forge.homeOwner;
+    let lane;
+    try {
+      const chosen = await this.forge.laneFor(owner);
+      lane = chosen.lane;
+      if (!chosen.installed && !['GET', 'HEAD'].includes(method.toUpperCase())) {
+        throw new LaneRefusal('not-installed', `The App is not installed on ${owner}: no write goes there through it`, { status: 403 });
+      }
+      return await lane.send({
+        method, url, headers, body, maxWaitMs,
+        priority: priority ?? this.priority,
+        onCharge: (kind, cost) => {
+          const points = this.charged.get(lane) ?? { rest: 0, graphql: 0 };
+          points[kind] += cost;
+          this.charged.set(lane, points);
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof LaneRefusal)) throw error;
+      return refusalResponse(error);
+    }
+  }
+
+  /**
+   * Record this call as one poll of an observation on every lane it used.
+   * @param {string} key - Tool and canonical arguments
+   * @returns {number|undefined} The longest nextPollMs of those lanes
+   */
+  observe(key) {
+    let next;
+    for (const [lane, points] of this.charged) {
+      next = Math.max(next ?? 0, lane.observe(key, points));
+    }
+    return next;
+  }
+
+  /** The points this call's requests cost, over all lanes. */
+  get points() {
+    const total = { rest: 0, graphql: 0 };
+    for (const points of this.charged.values()) {
+      total.rest += points.rest;
+      total.graphql += points.graphql;
+    }
+    return total;
+  }
+}
+
+/** A lane refusal as a GitHub-shaped answer: go-github and Octokit read `message`. */
+export function refusalResponse(refusal) {
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'x-forge-lane-refused': refusal.reason
+  };
+  if (refusal.retryAfterMs !== undefined) {
+    headers['retry-after'] = String(Math.max(1, Math.ceil(refusal.retryAfterMs / 1000)));
+    headers['x-forge-retry-after-ms'] = String(refusal.retryAfterMs);
+  }
+  const body = { message: refusal.message, reason: refusal.reason };
+  if (refusal.retryAfterMs !== undefined) body.retryAfterMs = refusal.retryAfterMs;
+  return { status: refusal.status, headers, body: Buffer.from(JSON.stringify(body)), cache: 'none', refused: refusal };
+}
+
+/**
+ * Read App mode's configuration from the environment.
+ * @param {Object} env - process.env
+ * @returns {Object|null} The forge config, or null when App mode is off
+ * @throws {Error} On an incomplete or contradictory configuration
+ */
+export function forgeConfigFromEnv(env) {
+  if (!env.PRO_APP_ID) return null;
+  const problems = [];
+  if (!env.PRO_APP_PRIVATE_KEY_FILE) problems.push('PRO_APP_PRIVATE_KEY_FILE (the App private key from its Secret) is required');
+  if (!env.PRO_APP_OWNER) problems.push('PRO_APP_OWNER (the account the App and the boards live on) is required');
+  // App mode acts only as the App: no person's token may be within reach.
+  for (const name of ['GITHUB_API_TOKEN', 'GITHUB_OAUTH_CLIENT_ID', 'OAUTH_BEARER_ONLY']) {
+    if (env[name]) problems.push(`${name} must be unset: App mode acts only as the App, never with a person's token`);
+  }
+  const number = (name, fallback) => {
+    if (env[name] === undefined || env[name] === '') return fallback;
+    const value = Number(env[name]);
+    if (!Number.isFinite(value)) problems.push(`${name} must be a number, got '${env[name]}'`);
+    return value;
+  };
+  const config = {
+    appId: env.PRO_APP_ID,
+    privateKeyFile: env.PRO_APP_PRIVATE_KEY_FILE,
+    homeOwner: env.PRO_APP_OWNER,
+    apiUrl: env.GITHUB_API_URL || DEFAULT_API_URL,
+    writes: env.PRO_FORGE_WRITES === 'true',
+    restPointsPerMinute: number('PRO_FORGE_REST_POINTS_PER_MINUTE', DEFAULT_REST_POINTS_PER_MINUTE),
+    graphqlPointsPerMinute: number('PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE', DEFAULT_GRAPHQL_POINTS_PER_MINUTE),
+    cacheBytes: number('PRO_FORGE_CACHE_MB', 64) * 1024 * 1024,
+    laneAddress: env.PRO_FORGE_LANE_ADDRESS || ''
+  };
+  if (problems.length) throw new Error(`App mode (PRO_APP_ID is set): ${problems.join('; ')}`);
+  return config;
+}

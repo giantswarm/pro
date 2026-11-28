@@ -13,6 +13,8 @@
  * Optional environment variables:
  *   - HTTP_PORT: Port for HTTP transport (default: 8080)
  *   - PRO_EXTRA_BOARDS: JSON object of further boards to serve (docs/extra-boards.md)
+ *   - PRO_APP_ID and the other PRO_APP_* / PRO_FORGE_* variables: App mode,
+ *     acting as an organization's GitHub App instead of a person (docs/app-mode.md)
  */
 
 import { startMCPServer } from '../src/lib/mcp/server.js';
@@ -22,6 +24,8 @@ import { tools } from '../src/lib/mcp/tools.js';
 import { BOARDS } from '../src/lib/project.js';
 import { version } from '../src/lib/version.js';
 import { selfUpdate } from '../src/lib/selfupdate.js';
+import { Forge, forgeConfigFromEnv } from '../src/lib/forge/forge.js';
+import { startLaneServer } from '../src/lib/forge/lane-server.js';
 
 // Handle --self-update flag
 if (process.argv.includes('--self-update')) {
@@ -38,14 +42,32 @@ if (process.argv.includes('--self-update')) {
   const resourceCount = boardCount * 2; // schema + overview per board
   logger.info(`Giant Swarm PRO MCP Server v${version} (${tools.length} tools, ${resourceCount} resources, ${boardCount} boards)`);
 
+  let forgeConfig;
+  try {
+    forgeConfig = forgeConfigFromEnv(process.env);
+  } catch (error) {
+    logger.error(error.message);
+    process.exit(1);
+  }
+  const forge = forgeConfig ? new Forge(forgeConfig) : undefined;
+  if (forge) {
+    logger.info(`App mode: acting as GitHub App ${forgeConfig.appId} on ${forgeConfig.homeOwner}, writes ${forge.writes ? 'on' : 'off'}`);
+    if (forgeConfig.laneAddress) {
+      startLaneServer(forge, forgeConfig.laneAddress).catch(error => {
+        logger.error(`Failed to start the forge lane endpoint: ${error.message}`);
+        process.exit(1);
+      });
+    }
+  }
+
   switch (transport) {
     case 'stdio':
-      if (!process.env.GITHUB_API_TOKEN) {
-        logger.error('GITHUB_API_TOKEN environment variable is required for stdio transport.');
+      if (!forge && !process.env.GITHUB_API_TOKEN) {
+        logger.error('GITHUB_API_TOKEN environment variable is required for stdio transport (or PRO_APP_ID for App mode).');
         process.exit(1);
       }
       logger.info('Starting with stdio transport');
-      startMCPServer().catch(error => {
+      startMCPServer({ forge }).catch(error => {
         logger.error(`Failed to start MCP server: ${error.message}`);
         process.exit(1);
       });
@@ -53,7 +75,7 @@ if (process.argv.includes('--self-update')) {
 
     case 'streamable-http':
       logger.info('Starting with streamable HTTP transport');
-      startHTTPServer().catch(error => {
+      startHTTPServer({ forge }).catch(error => {
         logger.error(`Failed to start HTTP server: ${error.message}`);
         process.exit(1);
       });

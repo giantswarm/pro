@@ -34,13 +34,28 @@ import { logger } from '../logger.js';
 import { serverIcon } from './icon.js';
 import { version } from '../version.js';
 
-/**
- * Create and configure the MCP server
- * @returns {Server} - Configured MCP server instance
- */
+/** The request _meta key a caller names its call's priority class with (docs/forge-lane.md). */
+export const PRIORITY_META_KEY = 'giantswarm.io/priority';
+
+/** Canonical JSON: object keys sorted, so equal arguments make one key. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 const toolsByName = new Map(tools.map(tool => [tool.name, tool]));
 
-export function createMCPServer() {
+/**
+ * Create and configure the MCP server
+ * @param {Object} [options]
+ * @param {import('../forge/forge.js').Forge} [options.forge] - App mode: act
+ *   as the organization's GitHub App through its lanes (docs/app-mode.md)
+ * @returns {Server} - Configured MCP server instance
+ */
+export function createMCPServer({ forge } = {}) {
   const server = new Server(
     {
       name: 'giantswarm-pro',
@@ -89,11 +104,33 @@ export function createMCPServer() {
         throw new Error(validated.error);
       }
 
+      const tool = toolsByName.get(name);
+      let credential;
+      if (forge) {
+        // Phase 1 of App mode makes no write: the tool stays listed, with its
+        // write annotations, so a dry run can hold and record the call.
+        if (!forge.writes && tool.annotations?.readOnlyHint !== true) {
+          throw new Error(`Writes are off in this forge server (App mode, PRO_FORGE_WRITES unset): ${name} changes GitHub and was not run.`);
+        }
+        credential = forge.credential({ priority: request.params._meta?.[PRIORITY_META_KEY] });
+        extra = { ...extra, authInfo: { ...extra?.authInfo, token: credential }, forgeCredential: credential };
+      }
+
       const result = await handler(validated.args, extra);
 
       // If result has an error, throw it
       if (result.error) {
         throw new Error(result.error);
+      }
+
+      if (credential && tool.annotations?.readOnlyHint === true) {
+        // Every read can be polled: its cost paces the next poll.
+        const nextPollMs = credential.observe(`${name} ${canonical(validated.args)}`);
+        result._meta = {
+          ...result._meta,
+          ...(nextPollMs !== undefined ? { nextPollMs } : {}),
+          forge: credential.points
+        };
       }
 
       return result;
@@ -132,7 +169,11 @@ export function createMCPServer() {
     logger.info(`MCP: Reading resource: ${uri}`);
 
     try {
-      return await readResource(uri, extra);
+      // App mode: the caller's own token never goes to GitHub.
+      const context = forge
+        ? { ...extra, authInfo: { ...extra?.authInfo, token: forge.credential() } }
+        : extra;
+      return await readResource(uri, context);
     } catch (error) {
       logger.error('MCP: Resource read error', {
         uri,
@@ -149,8 +190,8 @@ export function createMCPServer() {
 /**
  * Start the MCP server with stdio transport
  */
-export async function startMCPServer() {
-  const server = createMCPServer();
+export async function startMCPServer({ forge } = {}) {
+  const server = createMCPServer({ forge });
   const transport = new StdioServerTransport();
 
   await server.connect(transport);

@@ -40,6 +40,8 @@ service:
   # ClientIP keeps a client's MCP session on the pod that holds it; after that
   # pod goes away the client gets 404 for the session and initializes anew.
   sessionAffinity: ClientIP
+  # Further ports, such as an extraContainers devctl serve's MCP endpoint.
+  extraPorts: []
 
 # A voluntary disruption (a drain) never takes the last ready pod.
 podDisruptionBudget:
@@ -81,3 +83,32 @@ env:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# App mode (docs/app-mode.md): act as one organization's own GitHub App,
+# never as a person. The pod then runs one replica with strategy Recreate, so
+# exactly one process owns each installation's lane (docs/forge-lane.md); a
+# GITHUB_API_TOKEN entry in `env` is left out, as App mode refuses it.
+app:
+  enabled: false
+  # The App's ID (or client ID) and the account it and the boards live on.
+  id: ""
+  owner: ""
+  # The Secret holding the App's private key, mounted into pro's container only.
+  privateKeySecret:
+    name: ""
+    key: private-key.pem
+  # Who may call: the organization's principal, by OIDC issuer, audience and subjects.
+  callers:
+    issuer: ""
+    audience: ""
+    # @schema item: string
+    subjects: []
+  # Shares of GitHub's secondary limits (900 REST and 2,000 GraphQL points a minute).
+  restPointsPerMinute: 600
+  graphqlPointsPerMinute: 1000
+  # The loopback lane endpoint devctl serve in this pod sends its GitHub requests to.
+  laneAddress: "127.0.0.1:8081"
+
+# Further containers of the pod, such as devctl serve, which uses the lane
+# endpoint above and holds no GitHub credential of its own.
+extraContainers: []
