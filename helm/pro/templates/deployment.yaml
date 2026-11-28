@@ -55,8 +55,10 @@ spec:
               value: {{ required "app.callers.issuer is required in App mode" .callers.issuer | quote }}
             - name: PRO_APP_CALLER_AUDIENCE
               value: {{ required "app.callers.audience is required in App mode" .callers.audience | quote }}
-            - name: PRO_APP_CALLER_SUBJECTS
-              value: {{ join "," .callers.subjects | quote }}
+            - name: PRO_APP_ORGANIZATION
+              value: {{ required "app.organization is required in App mode" .organization | quote }}
+            - name: PRO_APP_CALLER_ORGANIZATION_CLAIM
+              value: {{ .callers.organizationClaim | default "organization" | quote }}
             - name: PRO_FORGE_REST_POINTS_PER_MINUTE
               value: {{ .restPointsPerMinute | quote }}
             - name: PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE

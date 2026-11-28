@@ -90,19 +90,21 @@ affinity: {}
 # GITHUB_API_TOKEN entry in `env` is left out, as App mode refuses it.
 app:
   enabled: false
-  # The App's ID (or client ID) and the account it and the boards live on.
+  # The App's ID (or client ID), the account it and the boards live on, and
+  # the organization it belongs to: the only one whose calls it serves.
   id: ""
   owner: ""
+  organization: ""
   # The Secret holding the App's private key, mounted into pro's container only.
   privateKeySecret:
     name: ""
     key: private-key.pem
-  # Who may call: the organization's principal, by OIDC issuer, audience and subjects.
+  # Callers: a token of this issuer for this audience, whose organization
+  # claim names app.organization. Any other call is refused.
   callers:
     issuer: ""
     audience: ""
-    # @schema item: string
-    subjects: []
+    organizationClaim: organization
   # Shares of GitHub's secondary limits (900 REST and 2,000 GraphQL points a minute).
   restPointsPerMinute: 600
   graphqlPointsPerMinute: 1000

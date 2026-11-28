@@ -6,8 +6,10 @@ reads the board and its issues as the organization's App, within that App
 installation's API budget. No other organization and no person shares that
 budget.
 
-One pro serves one organization. It runs in the organization's namespace
-and holds only that organization's App key. `devctl serve` runs next to it in
+One pro serves one organization. It runs in that organization's own forge
+namespace, `forge-<org>`, never in the organization's namespace, whose Helm
+ServiceAccount reads every Secret there. It holds only that organization's
+App key. `devctl serve` runs next to it in
 the same pod and sends its GitHub requests through pro's lanes.
 [forge-lane.md](forge-lane.md) is the contract between the two.
 
@@ -22,7 +24,9 @@ is set too, so no person's token is ever within reach.
 | `PRO_APP_ID` | yes | The App's ID or client ID |
 | `PRO_APP_PRIVATE_KEY_FILE` | yes | The App's private key, a PEM file mounted from the organization's Secret. It is read again at each token mint, so a rotated key needs no restart. |
 | `PRO_APP_OWNER` | yes | The home account: the organization or user the App and the boards live on |
-| `PRO_APP_CALLER_ISSUER`, `PRO_APP_CALLER_AUDIENCE`, `PRO_APP_CALLER_SUBJECTS` | over HTTP | Who may call ([Callers](#callers)) |
+| `PRO_APP_ORGANIZATION` | yes | The organization the App belongs to: the only one whose calls it serves |
+| `PRO_APP_CALLER_ISSUER`, `PRO_APP_CALLER_AUDIENCE` | over HTTP | The issuer and audience of the callers' tokens ([Callers](#callers)) |
+| `PRO_APP_CALLER_ORGANIZATION_CLAIM` | no | The token claim that names the calling organization, default `organization` |
 | `GITHUB_API_URL` | no | GitHub's REST API root, default `https://api.github.com` |
 | `PRO_FORGE_REST_POINTS_PER_MINUTE` | no | The REST pace, default 600, at most 900 |
 | `PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE` | no | The GraphQL pace, default 1,000, at most 2,000 |
@@ -50,19 +54,26 @@ may do.
 
 ## Callers
 
-Over HTTP, every MCP request must carry an OIDC token of the organization's
-own principal:
+pro learns the calling organization from one place: a verified token for its
+own audience. It never takes it from an argument, a header or a repository
+owner. Over HTTP, every MCP request carries the token as a bearer. pro checks
+it as follows:
 
-- **The issuer** is `PRO_APP_CALLER_ISSUER`. Its keys are read through OIDC
-  discovery.
-- **The audience** is `PRO_APP_CALLER_AUDIENCE`.
-- **The subject** is one of `PRO_APP_CALLER_SUBJECTS`, comma-separated.
-- **The lifetime** must be current.
+- **The signature** is checked against the keys of `PRO_APP_CALLER_ISSUER`,
+  read through OIDC discovery. RS256, RS384, RS512, ES256 and ES384 are
+  accepted.
+- **`iss`** must be that issuer.
+- **`aud`** must contain `PRO_APP_CALLER_AUDIENCE`, pro's own audience. A
+  token for devctl's audience isn't enough.
+- **`exp` and `nbf`** must make it current, with 30 seconds of skew.
+- **The organization claim** (`organization`, or
+  `PRO_APP_CALLER_ORGANIZATION_CLAIM`) must equal `PRO_APP_ORGANIZATION`.
 
-Any other caller is answered 401. That includes another organization's
-principal, a person, and a token with the wrong audience. So a caller never
-reaches another organization's App. The caller's token is used only for that
-check and never goes to GitHub.
+Any other call is answered 401 before any GitHub request: another
+organization's token, a token without the claim, a person's token, a wrong
+audience. So a caller never reaches another organization's App. Every tool
+call and resource read checks the verified organization once more. The
+caller's token is used only for the check and never goes to GitHub.
 
 Over stdio there is no caller to check: the local process is trusted.
 

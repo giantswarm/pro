@@ -19,9 +19,10 @@
  * authorization server.
  *
  * In App mode (options.forge, docs/app-mode.md) the server acts as the
- * organization's GitHub App: every MCP request must carry a token of the
- * organization's own principal (PRO_APP_CALLER_*), verified against its OIDC
- * issuer and never used towards GitHub.
+ * organization's GitHub App: every MCP request must carry a token for pro's
+ * audience whose organization claim names the App's organization
+ * (PRO_APP_CALLER_*, PRO_APP_ORGANIZATION), verified against its OIDC issuer
+ * and never used towards GitHub.
  *
  * When none of the above is set, runs without auth (env var token mode).
  *
@@ -85,9 +86,9 @@ export async function startHTTPServer(options = {}) {
     // forgeConfigFromEnv already refused OAuth and a person's token here.
     const { requireBearerAuth } = await import('@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js');
     const { callerConfigFromEnv, createCallerVerifier } = await import('../forge/callers.js');
-    const callers = options.callers ?? callerConfigFromEnv(process.env);
+    const callers = options.callers ?? callerConfigFromEnv(process.env, forge.organization);
     bearerAuthMiddleware = requireBearerAuth({ verifier: createCallerVerifier(callers, options.callerVerifierOptions) });
-    logger.info(`App mode: MCP callers must be ${callers.subjects.join(', ')} of ${callers.issuer}`);
+    logger.info(`App mode: MCP callers need a token of ${callers.issuer} for ${callers.audience} naming ${callers.organization} in ${callers.organizationClaim ?? 'organization'}`);
   } else if (oauthClientId && oauthClientSecret) {
     const { mcpAuthRouter, createOAuthMetadata } = await import('@modelcontextprotocol/sdk/server/auth/router.js');
     const { metadataHandler } = await import('@modelcontextprotocol/sdk/server/auth/handlers/metadata.js');

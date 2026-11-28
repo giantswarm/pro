@@ -49,7 +49,7 @@ async function app(id, slug) {
 }
 
 function forgeOf(slug, options = {}) {
-  return new Forge({ appId: apps[slug].id, privateKeyFile: apps[slug].keyFile, homeOwner: 'giantswarm', apiUrl: github.url, ...options });
+  return new Forge({ appId: apps[slug].id, privateKeyFile: apps[slug].keyFile, homeOwner: 'giantswarm', organization: slug.replace(/-forge$/, ''), apiUrl: github.url, ...options });
 }
 
 async function connect(forge) {
@@ -331,14 +331,14 @@ describe('forgeConfigFromEnv', () => {
 
   it('refuses a person\'s token or OAuth next to the App', () => {
     assert.throws(
-      () => forgeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', GITHUB_API_TOKEN: 'ghp_x' }),
+      () => forgeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', PRO_APP_ORGANIZATION: 'org', GITHUB_API_TOKEN: 'ghp_x' }),
       /GITHUB_API_TOKEN must be unset/
     );
-    assert.throws(() => forgeConfigFromEnv({ PRO_APP_ID: '1' }), /PRO_APP_PRIVATE_KEY_FILE.*PRO_APP_OWNER/);
+    assert.throws(() => forgeConfigFromEnv({ PRO_APP_ID: '1' }), /PRO_APP_PRIVATE_KEY_FILE.*PRO_APP_OWNER.*PRO_APP_ORGANIZATION/);
   });
 
   it('reads the pace, capped at GitHub\'s secondary limits by the lane', () => {
-    const config = forgeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', PRO_FORGE_REST_POINTS_PER_MINUTE: '450' });
+    const config = forgeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', PRO_APP_ORGANIZATION: 'org', PRO_FORGE_REST_POINTS_PER_MINUTE: '450' });
     assert.strictEqual(config.restPointsPerMinute, 450);
     assert.strictEqual(config.writes, false);
   });

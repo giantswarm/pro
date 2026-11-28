@@ -59,11 +59,11 @@ describe('App mode over HTTP', () => {
     const keyFile = join(dir, 'app.pem');
     await writeFile(keyFile, privateKey, { mode: 0o600 });
 
-    const forge = new Forge({ appId: 61, privateKeyFile: keyFile, homeOwner: 'giantswarm', apiUrl: github.url });
+    const forge = new Forge({ appId: 61, privateKeyFile: keyFile, homeOwner: 'giantswarm', organization: 'bumblebee', apiUrl: github.url });
     pro = await startHTTPServer({
       port: 0,
       forge,
-      callers: { issuer: issuerUrl, audience: 'pro', subjects: ['client:bumblebee'] }
+      callers: { issuer: issuerUrl, audience: 'forge-pro', organization: 'bumblebee' }
     });
     proUrl = new URL(`http://127.0.0.1:${pro.address().port}/mcp`);
   });
@@ -84,16 +84,19 @@ describe('App mode over HTTP', () => {
 
   const exp = () => Math.floor(Date.now() / 1000) + 300;
 
-  it('refuses a call without the organization\'s principal', async () => {
+  it('refuses, before any GitHub request, a call whose verified organization is not the App\'s', async () => {
+    const valid = { iss: issuerUrl, aud: 'forge-pro', sub: 'client:x', exp: exp() };
     await assert.rejects(connect(null), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ iss: issuerUrl, aud: 'pro', sub: 'client:graveler', exp: exp() })), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ iss: issuerUrl, aud: 'other', sub: 'client:bumblebee', exp: exp() })), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ iss: issuerUrl, aud: 'pro', sub: 'client:bumblebee', exp: 1000 })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token({ ...valid, organization: 'graveler' })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token({ ...valid })), /401|Unauthorized|invalid_token/i, 'no organization claim');
+    await assert.rejects(connect(token({ ...valid, organization: 'bumblebee', aud: 'forge-devctl' })), /401|Unauthorized|invalid_token/i, 'another server\'s audience');
+    await assert.rejects(connect(token({ ...valid, organization: 'bumblebee', exp: 1000 })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token({ ...valid, organization: 'bumblebee', iss: 'http://elsewhere' })), /401|Unauthorized|invalid_token/i);
     assert.strictEqual(github.requests.length, 0);
   });
 
-  it('serves the organization\'s principal as the App, never sending its token to GitHub', async () => {
-    const bearer = token({ iss: issuerUrl, aud: 'pro', sub: 'client:bumblebee', exp: exp() });
+  it('serves its own organization as the App, never sending the caller\'s token to GitHub', async () => {
+    const bearer = token({ iss: issuerUrl, aud: ['forge-pro'], sub: 'client:bumblebee', organization: 'bumblebee', exp: exp() });
     const client = await connect(bearer);
     const result = await client.callTool({ name: 'list_issues', arguments: {} });
     assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);

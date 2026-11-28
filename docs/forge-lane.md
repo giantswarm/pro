@@ -20,11 +20,30 @@ installation's token. This document is the contract between pro and
 
 ## Decisions
 
+### One forge deployment per organization, in a namespace of its own
+
+- Each organization's forge runs in its own namespace, `forge-<org>`, never
+  in the organization's own namespace:
+  - The organization's Helm ServiceAccount reads every Secret in the
+    organization's namespace, so the App key can't live there.
+  - In `forge-<org>`, the key Secret is mounted only by pro's container.
+  - The namespace holds the organization's key, its lanes, its network
+    policy and its RBAC, apart from every other organization's.
+- So an installation of the agent platform (gazelle, for example) runs one
+  forge deployment per organization, not one forge server for all of them.
+- A shared `forge` namespace with one deployment per organization was
+  rejected. It would put every organization's key in one namespace, behind
+  one RBAC boundary.
+- **Network policy:**
+  - Ingress comes from muster only, to the MCP ports of pro and devctl.
+  - The lane endpoint is loopback and needs no ingress at all.
+  - Egress goes to GitHub's API and to the callers' OIDC issuer.
+
 ### Two processes, one pod, pro owns the lanes
 
 - pro (Node) and `devctl serve` (Go) stay two processes. They run as two
-  containers of one pod, one pod per organization, in the organization's
-  namespace. muster sees them as two MCP servers, `pro` and `devctl`.
+  containers of the organization's forge pod. muster sees them as two MCP
+  servers, `pro` and `devctl`.
 - pro owns every lane of the organization's App, one per installation.
   devctl owns none. It sends its GitHub requests to pro's lane endpoint, a
   plain HTTP stand-in for `https://api.github.com` that listens on loopback
@@ -63,7 +82,19 @@ installation's token. This document is the contract between pro and
   whatever the method.
 - Only processes in the pod can reach the loopback address, and the pod holds
   pro and devctl alone. So the lane endpoint takes no credential of its own.
-  Each server checks its own MCP callers ([app-mode.md](app-mode.md#callers)).
+
+### The calling organization comes only from a verified token
+
+- pro and devctl each learn the calling organization from one place: a token
+  for their own audience, verified on every MCP request.
+- It never comes from an argument, a header such as `X-Forge-Owner`, or a
+  repository owner. [app-mode.md](app-mode.md#callers) has the claims.
+- Each server refuses a call whose verified organization isn't its App's,
+  before any GitHub request. A token for pro's audience doesn't work at
+  devctl, and the other way round.
+- The pod holds one organization's App, so the lane endpoint serves only that
+  App. `X-Forge-Owner` and a path's account choose among that App's
+  installations, never another App.
 
 ### Which lane a request takes
 

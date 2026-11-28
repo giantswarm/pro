@@ -107,6 +107,12 @@ export function createMCPServer({ forge } = {}) {
       const tool = toolsByName.get(name);
       let credential;
       if (forge) {
+        // The calling organization comes only from the verified token (HTTP);
+        // stdio has no caller to check.
+        const organization = extra?.authInfo?.extra?.organization;
+        if (extra?.authInfo && organization !== forge.organization) {
+          throw new Error(`This forge server acts only for ${forge.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
+        }
         // Phase 1 of App mode makes no write: the tool stays listed, with its
         // write annotations, so a dry run can hold and record the call.
         if (!forge.writes && tool.annotations?.readOnlyHint !== true) {
@@ -169,7 +175,11 @@ export function createMCPServer({ forge } = {}) {
     logger.info(`MCP: Reading resource: ${uri}`);
 
     try {
-      // App mode: the caller's own token never goes to GitHub.
+      // App mode: the caller's own token never goes to GitHub, and only the
+      // App's own organization reads through it.
+      if (forge && extra?.authInfo && extra.authInfo.extra?.organization !== forge.organization) {
+        throw new Error(`This forge server acts only for ${forge.organization}.`);
+      }
       const context = forge
         ? { ...extra, authInfo: { ...extra?.authInfo, token: forge.credential() } }
         : extra;

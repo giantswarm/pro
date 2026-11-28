@@ -1,10 +1,11 @@
 /**
  * Who may call pro in App mode over HTTP (docs/app-mode.md#callers): only
- * the organization's own principal, so no other organization's run reaches
- * this organization's App. A caller presents an OIDC token (the principal's,
- * as muster forwards it); pro verifies its signature against the issuer's
- * keys, its issuer, audience and lifetime, and that its subject is one of
- * the organization's. The token is never used towards GitHub.
+ * the App's own organization. pro learns the calling organization from one
+ * place, a verified token for its own audience: never from an argument, a
+ * header or a repository owner. pro verifies the token's signature against
+ * the issuer's keys, its issuer, audience and lifetime, and that its
+ * organization claim names the App's organization. Any other call is
+ * refused before any GitHub request. The token is never used towards GitHub.
  */
 
 import { createPublicKey, verify } from 'node:crypto';
@@ -21,30 +22,39 @@ const ALGORITHMS = {
   ES384: { hash: 'sha384', dsaEncoding: 'ieee-p1363' }
 };
 
+/** The token claim that names the calling organization, unless configured otherwise. */
+export const DEFAULT_ORGANIZATION_CLAIM = 'organization';
+
 /**
  * Read the caller check from the environment.
  * @param {Object} env
- * @returns {{issuer: string, audience: string, subjects: string[]}}
+ * @param {string} organization - The App's organization (PRO_APP_ORGANIZATION)
+ * @returns {{issuer: string, audience: string, organization: string, organizationClaim: string}}
  * @throws {Error} When App mode over HTTP has no caller check configured
  */
-export function callerConfigFromEnv(env) {
+export function callerConfigFromEnv(env, organization) {
   const issuer = env.PRO_APP_CALLER_ISSUER;
   const audience = env.PRO_APP_CALLER_AUDIENCE;
-  const subjects = (env.PRO_APP_CALLER_SUBJECTS || '').split(',').map(s => s.trim()).filter(Boolean);
-  if (!issuer || !audience || subjects.length === 0) {
-    throw new Error('App mode over HTTP needs PRO_APP_CALLER_ISSUER, PRO_APP_CALLER_AUDIENCE and PRO_APP_CALLER_SUBJECTS: only the organization\'s principal may act as its App');
+  if (!issuer || !audience || !organization) {
+    throw new Error('App mode over HTTP needs PRO_APP_CALLER_ISSUER, PRO_APP_CALLER_AUDIENCE and PRO_APP_ORGANIZATION: only a verified token of the App\'s own organization may act as its App');
   }
-  return { issuer: issuer.replace(/\/+$/, ''), audience, subjects };
+  return {
+    issuer: issuer.replace(/\/+$/, ''),
+    audience,
+    organization,
+    organizationClaim: env.PRO_APP_CALLER_ORGANIZATION_CLAIM || DEFAULT_ORGANIZATION_CLAIM
+  };
 }
 
 /**
  * A bearer verifier for the MCP SDK's requireBearerAuth.
- * @param {{issuer: string, audience: string, subjects: string[]}} config
+ * @param {{issuer: string, audience: string, organization: string, organizationClaim?: string}} config
  * @param {Object} [options]
  * @param {Function} [options.fetch]
  * @param {() => number} [options.now]
  */
 export function createCallerVerifier(config, { fetch = globalThis.fetch, now = () => Date.now() } = {}) {
+  const organizationClaim = config.organizationClaim || DEFAULT_ORGANIZATION_CLAIM;
   let keys = null;
   let fetchedAt = 0;
 
@@ -95,10 +105,14 @@ export function createCallerVerifier(config, { fetch = globalThis.fetch, now = (
       if (!audiences.includes(config.audience)) throw new InvalidTokenError('The token is for another audience');
       if (typeof claims.exp !== 'number' || claims.exp < seconds - SKEW_S) throw new InvalidTokenError('The token has expired');
       if (typeof claims.nbf === 'number' && claims.nbf > seconds + SKEW_S) throw new InvalidTokenError('The token is not valid yet');
-      if (!config.subjects.includes(claims.sub)) {
-        throw new InvalidTokenError(`${claims.sub} is not this organization's principal: it may not act as this organization's App`);
+      const organization = claims[organizationClaim];
+      if (typeof organization !== 'string' || organization === '') {
+        throw new InvalidTokenError(`The token names no organization (claim ${organizationClaim})`);
       }
-      return { token, clientId: claims.sub, scopes: [], expiresAt: claims.exp, extra: { subject: claims.sub } };
+      if (organization !== config.organization) {
+        throw new InvalidTokenError(`The token is ${organization}'s: it may not act as ${config.organization}'s App`);
+      }
+      return { token, clientId: claims.sub ?? '', scopes: [], expiresAt: claims.exp, extra: { organization, subject: claims.sub } };
     }
   };
 }

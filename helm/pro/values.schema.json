@@ -21,11 +21,8 @@
                         "issuer": {
                             "type": "string"
                         },
-                        "subjects": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            }
+                        "organizationClaim": {
+                            "type": "string"
                         }
                     }
                 },
@@ -39,6 +36,9 @@
                     "type": "string"
                 },
                 "laneAddress": {
+                    "type": "string"
+                },
+                "organization": {
                     "type": "string"
                 },
                 "owner": {

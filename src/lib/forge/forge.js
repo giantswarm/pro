@@ -27,6 +27,7 @@ export class Forge {
    * @param {string} config.appId
    * @param {string} config.privateKeyFile
    * @param {string} config.homeOwner - The account the organization's App and boards live on
+   * @param {string} [config.organization] - The organization the App belongs to: the only one whose calls it serves
    * @param {string} [config.apiUrl]
    * @param {boolean} [config.writes]
    * @param {number} [config.restPointsPerMinute]
@@ -45,6 +46,7 @@ export class Forge {
     };
     this.apiUrl = this.config.apiUrl.replace(/\/+$/, '');
     this.homeOwner = this.config.homeOwner;
+    this.organization = this.config.organization;
     this.writes = this.config.writes;
     this.app = new GitHubApp({
       appId: this.config.appId,
@@ -220,6 +222,7 @@ export function forgeConfigFromEnv(env) {
   const problems = [];
   if (!env.PRO_APP_PRIVATE_KEY_FILE) problems.push('PRO_APP_PRIVATE_KEY_FILE (the App private key from its Secret) is required');
   if (!env.PRO_APP_OWNER) problems.push('PRO_APP_OWNER (the account the App and the boards live on) is required');
+  if (!env.PRO_APP_ORGANIZATION) problems.push('PRO_APP_ORGANIZATION (the organization the App belongs to, as its callers\' tokens name it) is required');
   // App mode acts only as the App: no person's token may be within reach.
   for (const name of ['GITHUB_API_TOKEN', 'GITHUB_OAUTH_CLIENT_ID', 'OAUTH_BEARER_ONLY']) {
     if (env[name]) problems.push(`${name} must be unset: App mode acts only as the App, never with a person's token`);
@@ -234,6 +237,7 @@ export function forgeConfigFromEnv(env) {
     appId: env.PRO_APP_ID,
     privateKeyFile: env.PRO_APP_PRIVATE_KEY_FILE,
     homeOwner: env.PRO_APP_OWNER,
+    organization: env.PRO_APP_ORGANIZATION,
     apiUrl: env.GITHUB_API_URL || DEFAULT_API_URL,
     writes: env.PRO_FORGE_WRITES === 'true',
     restPointsPerMinute: number('PRO_FORGE_REST_POINTS_PER_MINUTE', DEFAULT_REST_POINTS_PER_MINUTE),
