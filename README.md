@@ -328,7 +328,7 @@ const boardId = resolveBoardId('roadmap');
 
 // Reads -- every function accepts an optional per-request token as its last
 // argument (falls back to the GITHUB_API_TOKEN environment variable).
-const { data } = await listItems({ boardId, filters: { Team: 'Bumblebee🐝' }, token });
+const { data } = await listItems({ boardId, filters: { Team: 'Hornet🐝' }, token });
 const item = await getItemByID('PVTI_xxx', token);
 
 // Writes -- resolve field and option names to node IDs, then mutate.

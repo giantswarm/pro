@@ -13,7 +13,7 @@
  *   exceed its limit, a lane paused by GitHub's rate limiting, and starting or
  *   metrics reads while the primary budget is low are refused at once,
  *   before any GitHub call.
- * - Writes refused while the forge server's writes are off (phase 1).
+ * - Writes refused while the forge server's writes are off.
  */
 
 import { ResponseCache } from './cache.js';
@@ -118,7 +118,7 @@ export class Lane {
    * @param {() => void} [options.dropToken] - Forget the token after a 401
    * @param {number} [options.restPointsPerMinute]
    * @param {number} [options.graphqlPointsPerMinute]
-   * @param {boolean} [options.writes] - Whether writes may go through (off in phase 1)
+   * @param {boolean} [options.writes] - Whether writes may go through (off by default)
    * @param {number} [options.maxWaitMs] - Default limit of a request's wait
    * @param {number} [options.cacheBytes] - Bound of the conditional cache
    * @param {Object} [options.clock] - { now(), sleep(ms, signal) }, for tests

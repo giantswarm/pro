@@ -3,7 +3,7 @@
  *
  * A claim is a marker comment that a GitHub App writes on the issue:
  *
- *   <!-- forge-claim {"installation":178098596,"organization":"bumblebee","runner":"r1","host":"h1","key":"…"} -->
+ *   <!-- forge-claim {"installation":12345678,"organization":"acme","runner":"r1","host":"h1","key":"…"} -->
  *
  * The comment may hold text for people around the marker. Only a comment an
  * App wrote counts: a person's comment that copies a marker is ignored.

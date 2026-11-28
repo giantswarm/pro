@@ -113,7 +113,7 @@ export function createMCPServer({ forge } = {}) {
         if (extra?.authInfo && organization !== forge.organization) {
           throw new Error(`This forge server acts only for ${forge.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
         }
-        // Phase 1 of App mode makes no write: the tool stays listed, with its
+        // With writes off, App mode makes no write: the tool stays listed, with its
         // write annotations, so a dry run can hold and record the call.
         if (!forge.writes && tool.annotations?.readOnlyHint !== true) {
           throw new Error(`Writes are off in this forge server (App mode, PRO_FORGE_WRITES unset): ${name} changes GitHub and was not run.`);

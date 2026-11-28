@@ -29,8 +29,8 @@ installation's token. This document is the contract between pro and
   - In `forge-<org>`, the key Secret is mounted only by pro's container.
   - The namespace holds the organization's key, its lanes, its network
     policy and its RBAC, apart from every other organization's.
-- So an installation of the agent platform (gazelle, for example) runs one
-  forge deployment per organization, not one forge server for all of them.
+- So an installation of the agent platform runs one forge deployment per
+  organization, not one forge server for all of them.
 - A shared `forge` namespace with one deployment per organization was
   rejected. It would put every organization's key in one namespace, behind
   one RBAC boundary.
@@ -58,7 +58,7 @@ installation's token. This document is the contract between pro and
   - **A third lane process.** pro needs the lane for its own reads anyway,
     so a separate process adds a component without adding a guarantee.
   - **devctl owning the lane.** That would work too. pro owns it because
-    spike S6's lane already exists in pro, and moving it gains nothing.
+    the per-installation lane already exists in pro, and moving it gains nothing.
   - **One process.** That would mean porting pro's board handling to Go or
     devctl's verdict engine to Node.
 
@@ -69,7 +69,7 @@ installation's token. This document is the contract between pro and
 - pro signs an App JWT and mints installation tokens itself. It caches each
   token until five minutes before it expires, and two requests never mint
   for the same installation at once.
-- With writes off (`PRO_FORGE_WRITES` unset, as in phase 1), a token is
+- With writes off (`PRO_FORGE_WRITES` unset), a token is
   minted with `read` on every permission the installation grants. So even
   the token itself can't write.
 - The lane drops every incoming `Authorization`, `Cookie` and `Host` header,
@@ -115,7 +115,7 @@ installation's token. This document is the contract between pro and
   lane (`PRO_APP_OWNER`), for reads only. Any installation token can read
   public repositories, and GitHub answers `404` for anything private. A
   write there is refused with `403`. Writing to other accounts' public repos
-  is phase 2's case, and it doesn't go through the App.
+  is another case, and it doesn't go through the App.
 
 ### Priority classes
 
@@ -213,9 +213,9 @@ theirs from the MCP request's `_meta["giantswarm.io/priority"]`.
   numbers: `{installation, restPointsPerMinute, graphqlPointsPerMinute,
   roundPoints, observations, pausedForMs, queued, writes, stats}`.
 
-### Writes in phase 1
+### While writes are off
 
-With `PRO_FORGE_WRITES` unset, phase 1 makes no write, behind three locks:
+With `PRO_FORGE_WRITES` unset, the forge makes no write, behind three locks:
 
 1. The lane refuses every method other than GET and HEAD, and every GraphQL
    document holding a mutation. It answers
@@ -226,7 +226,7 @@ With `PRO_FORGE_WRITES` unset, phase 1 makes no write, behind three locks:
 
 ### A second replica
 
-- Phase 1 runs one replica per organization, with strategy `Recreate`. So
+- The forge runs one replica per organization, with strategy `Recreate`. So
   exactly one process holds each lane, even during a rollout.
 - A restart empties the cache. The first poll of each observation after a
   restart costs primary budget once.

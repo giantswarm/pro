@@ -27,13 +27,13 @@ is set too, so no person's token is ever within reach.
 | `PRO_APP_ORGANIZATION` | yes | The organization the App belongs to: the only one whose calls it serves |
 | `PRO_APP_CALLER_ISSUER` | over HTTP | The installation's Dex, which issues the callers' tokens ([Callers](#callers)) |
 | `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client, `forge-pro` |
-| `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `bumblebee-principal`: they map a token to `PRO_APP_ORGANIZATION` |
+| `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `acme-principal`: they map a token to `PRO_APP_ORGANIZATION` |
 | `GITHUB_API_URL` | no | GitHub's REST API root, default `https://api.github.com` |
 | `PRO_FORGE_REST_POINTS_PER_MINUTE` | no | The REST pace, default 600, at most 900 |
 | `PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE` | no | The GraphQL pace, default 1,000, at most 2,000 |
 | `PRO_FORGE_CACHE_MB` | no | Each lane's conditional cache, default 64 |
 | `PRO_FORGE_LANE_ADDRESS` | no | The loopback lane endpoint for devctl, for example `127.0.0.1:8081` |
-| `PRO_FORGE_WRITES` | no | `true` lets writes through. Unset in phase 1. |
+| `PRO_FORGE_WRITES` | no | `true` lets writes through. Unset, every write is refused. |
 
 In the chart, `app.enabled: true` sets these from `app.*` and runs one
 replica with strategy `Recreate`. It mounts the key Secret into pro's
@@ -50,7 +50,7 @@ container only. `extraContainers` adds `devctl serve`, and
 | Pull requests, Checks, Commit statuses, Actions, Contents: read | devctl's PR verdicts, through the lane |
 
 With writes off, pro asks each token for `read` on every permission the
-installation grants. A token minted in phase 1 can't write, whatever the App
+installation grants. A token minted while writes are off can't write, whatever the App
 may do.
 
 ## Callers
@@ -117,7 +117,7 @@ pro serves every tool in App mode, with the same names and arguments:
 - **The writes** stay listed with their write annotations, so muster's dry
   run can hold and record them. While `PRO_FORGE_WRITES` is unset they
   refuse to run, before any GitHub call. The lane refuses writes too
-  ([forge-lane.md](forge-lane.md#writes-in-phase-1)).
+  ([forge-lane.md](forge-lane.md#while-writes-are-off)).
 
 A read answers `structuredContent` (the same JSON as its text) and `_meta`:
 
@@ -170,7 +170,7 @@ A claim is a marker comment that a GitHub App writes on the issue. It says
 which installation executes the issue:
 
 ```
-<!-- forge-claim {"installation":178098596,"organization":"bumblebee","runner":"r1","host":"h1","key":"…"} -->
+<!-- forge-claim {"installation":12345678,"organization":"acme","runner":"r1","host":"h1","key":"…"} -->
 ```
 
 - **Who counts.** Only a comment that an App wrote counts. A person's comment

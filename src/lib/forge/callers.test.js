@@ -34,36 +34,36 @@ describe('the caller check', () => {
 
   it('encodes Dex\'s subject of a client acting as itself', () => {
     // 0x0a, the length, then the client ID: protobuf IDTokenSubject{user_id}.
-    assert.strictEqual(dexClientSubject('bumblebee-principal'), Buffer.from([0x0a, 19, ...Buffer.from('bumblebee-principal')]).toString('base64url'));
+    assert.strictEqual(dexClientSubject('acme-principal'), Buffer.from([0x0a, 'acme-principal'.length, ...Buffer.from('acme-principal')]).toString('base64url'));
     const long = 'c'.repeat(200);
     assert.deepStrictEqual([...Buffer.from(dexClientSubject(long), 'base64url').subarray(0, 3)], [0x0a, 0xc8, 0x01]);
   });
 
   describe('with the organization\'s principal clients', () => {
-    const config = () => ({ issuer: issuerUrl, audience: 'pro-client', organization: 'bumblebee', clients: ['bumblebee-principal'] });
-    const own = () => ({ iss: issuerUrl, aud: ['pro-client', 'bumblebee-principal'], azp: 'bumblebee-principal', sub: dexClientSubject('bumblebee-principal'), exp: exp() });
+    const config = () => ({ issuer: issuerUrl, audience: 'pro-client', organization: 'acme', clients: ['acme-principal'] });
+    const own = () => ({ iss: issuerUrl, aud: ['pro-client', 'acme-principal'], azp: 'acme-principal', sub: dexClientSubject('acme-principal'), exp: exp() });
 
     it('accepts the principal client\'s own token for pro\'s audience', async () => {
       const info = await createCallerVerifier(config()).verifyAccessToken(token(own()));
-      assert.strictEqual(info.extra.organization, 'bumblebee');
-      assert.strictEqual(info.clientId, 'bumblebee-principal');
+      assert.strictEqual(info.extra.organization, 'acme');
+      assert.strictEqual(info.clientId, 'acme-principal');
     });
 
     it('refuses a person who signed in through the principal client', async () => {
       const person = { ...own(), sub: Buffer.from([0x0a, 5, ...Buffer.from('alice'), 0x12, 3, ...Buffer.from('ldap')]).toString('base64url') };
-      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(person)), /not bumblebee-principal's own/);
+      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(person)), /not acme-principal's own/);
     });
 
     it('refuses another organization\'s principal and another audience', async () => {
-      const other = { ...own(), azp: 'graveler-principal', aud: ['pro-client', 'graveler-principal'], sub: dexClientSubject('graveler-principal') };
-      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(other)), /not one of bumblebee's principals/);
-      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token({ ...own(), aud: ['devctl-client', 'bumblebee-principal'] })), /another audience/);
+      const other = { ...own(), azp: 'globex-principal', aud: ['pro-client', 'globex-principal'], sub: dexClientSubject('globex-principal') };
+      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(other)), /not one of acme's principals/);
+      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token({ ...own(), aud: ['devctl-client', 'acme-principal'] })), /another audience/);
     });
   });
 
   it('reads the principal clients from the environment', () => {
-    const config = callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example/', PRO_APP_CALLER_AUDIENCE: 'pro-client', PRO_APP_CALLER_CLIENTS: 'bumblebee-principal, bumblebee-ci' }, 'bumblebee');
-    assert.deepStrictEqual(config, { issuer: 'https://dex.example', audience: 'pro-client', organization: 'bumblebee', clients: ['bumblebee-principal', 'bumblebee-ci'] });
-    assert.throws(() => callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example', PRO_APP_CALLER_AUDIENCE: 'forge-pro' }, 'bumblebee'), /PRO_APP_CALLER_CLIENTS/);
+    const config = callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example/', PRO_APP_CALLER_AUDIENCE: 'pro-client', PRO_APP_CALLER_CLIENTS: 'acme-principal, acme-ci' }, 'acme');
+    assert.deepStrictEqual(config, { issuer: 'https://dex.example', audience: 'pro-client', organization: 'acme', clients: ['acme-principal', 'acme-ci'] });
+    assert.throws(() => callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example', PRO_APP_CALLER_AUDIENCE: 'forge-pro' }, 'acme'), /PRO_APP_CALLER_CLIENTS/);
   });
 });

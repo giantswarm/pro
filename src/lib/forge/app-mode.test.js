@@ -28,12 +28,12 @@ const option = (id, raw) => ({ id, name: { raw, html: raw }, description: { raw:
 const FIELDS = [
   { id: 1, name: 'Title', data_type: 'title' },
   { id: 2, name: 'Status', data_type: 'single_select', options: [option('s1', 'Backlog 📦'), option('s2', 'Up Next ➡️'), option('s3', 'In Progress ⛏️')] },
-  { id: 3, name: 'Team', data_type: 'single_select', options: [option('t1', 'Bumblebee🐝'), option('t2', 'Honey Badger')] },
+  { id: 3, name: 'Team', data_type: 'single_select', options: [option('t1', 'Hornet🐝'), option('t2', 'Honey Badger')] },
   { id: 4, name: 'Kind', data_type: 'single_select', options: [option('k1', 'Story 📑'), option('k2', 'Task 🗒️'), option('k3', 'Feature 💫'), option('k4', 'Bug 🐞'), option('k5', 'Epic 🎯')] },
   { id: 5, name: 'Priority', data_type: 'single_select', options: [option('p0', 'P0'), option('p1', 'P1'), option('p2', 'P2')] },
   { id: 6, name: 'Severity', data_type: 'single_select', options: [option('v1', 'High'), option('v2', 'Low')] }
 ];
-const UP_NEXT = { filters: { Team: 'Bumblebee🐝', Status: 'Up Next ➡️', Kind: 'Story 📑,Task 🗒️,Feature 💫,Bug 🐞' }, limit: 0 };
+const UP_NEXT = { filters: { Team: 'Hornet🐝', Status: 'Up Next ➡️', Kind: 'Story 📑,Task 🗒️,Feature 💫,Bug 🐞' }, limit: 0 };
 
 let github;
 let dir;
@@ -66,8 +66,8 @@ describe('App mode', () => {
   before(async () => {
     github = await new FakeGitHub().start();
     dir = await mkdtemp(join(tmpdir(), 'pro-app-mode-'));
-    await app(41, 'bumblebee-forge');
-    await app(42, 'graveler-forge');
+    await app(41, 'acme-forge');
+    await app(42, 'globex-forge');
     github.install({ appId: 41, id: 4101, account: 'giantswarm', permissions: { issues: 'write', organization_projects: 'read', metadata: 'read', pull_requests: 'write', workflows: 'write' } });
     github.install({ appId: 42, id: 4201, account: 'giantswarm' });
     github.install({ appId: 41, id: 4102, account: 'octocat', type: 'User', permissions: { organization_projects: 'read', issues: 'write' } });
@@ -75,10 +75,10 @@ describe('App mode', () => {
     roadmap = github.addBoard({ ...ROADMAP, fields: FIELDS });
     for (let n = 1; n <= 103; n++) {
       github.addIssue(`giantswarm/roadmap#${n}`);
-      github.addItem(roadmap, `giantswarm/roadmap#${n}`, { Status: 'Up Next ➡️', Team: 'Bumblebee🐝', Kind: 'Story 📑', Priority: 'P1' });
+      github.addItem(roadmap, `giantswarm/roadmap#${n}`, { Status: 'Up Next ➡️', Team: 'Hornet🐝', Kind: 'Story 📑', Priority: 'P1' });
     }
     github.addIssue('giantswarm/roadmap#200');
-    github.addItem(roadmap, 'giantswarm/roadmap#200', { Status: 'Backlog 📦', Team: 'Bumblebee🐝', Kind: 'Story 📑' });
+    github.addItem(roadmap, 'giantswarm/roadmap#200', { Status: 'Backlog 📦', Team: 'Hornet🐝', Kind: 'Story 📑' });
     github.addIssue('giantswarm/roadmap#201');
     github.addItem(roadmap, 'giantswarm/roadmap#201', { Status: 'Up Next ➡️', Team: 'Honey Badger', Kind: 'Story 📑' });
   });
@@ -93,7 +93,7 @@ describe('App mode', () => {
   });
 
   it('lists the board as the App from the board filter, with structured entries', async () => {
-    const client = await connect(forgeOf('bumblebee-forge'));
+    const client = await connect(forgeOf('acme-forge'));
     const result = await client.callTool({ name: 'list_issues', arguments: { board: 'roadmap', ...UP_NEXT } });
     assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
     const value = result.structuredContent;
@@ -120,7 +120,7 @@ describe('App mode', () => {
     const items = github.requestsTo(/^GET \/orgs\/giantswarm\/projectsV2\/273\/items$/);
     assert.strictEqual(items.length, 2, 'two pages of 100');
     assert.strictEqual(new URLSearchParams(items[0].search).get('q'),
-      'team:"Bumblebee🐝" status:"Up Next ➡️" kind:"Story 📑","Task 🗒️","Feature 💫","Bug 🐞"');
+      'team:"Hornet🐝" status:"Up Next ➡️" kind:"Story 📑","Task 🗒️","Feature 💫","Bug 🐞"');
     const mint = github.requestsTo(/^POST \/app\/installations\/4101\/access_tokens$/)[0];
     assert.deepStrictEqual(JSON.parse(mint.body).permissions, { issues: 'read', organization_projects: 'read', metadata: 'read', pull_requests: 'read' },
       'with writes off the token can only read; workflows has no read level and is left out');
@@ -129,7 +129,7 @@ describe('App mode', () => {
   });
 
   it('answers an unchanged board from 304s that cost no primary budget', async () => {
-    const client = await connect(forgeOf('bumblebee-forge'));
+    const client = await connect(forgeOf('acme-forge'));
     await client.callTool({ name: 'list_issues', arguments: UP_NEXT });
     const before = github.budget.get(4101).core;
     github.requests = [];
@@ -156,11 +156,11 @@ describe('App mode', () => {
     github.blockedBy.set(ref, ['giantswarm/roadmap#301', 'giantswarm/roadmap#302']);
     github.addItem(roadmap, ref, { Status: 'In Progress ⛏️', Priority: 'P0' }, { id: 7300 });
     // A person copying a marker, then two Apps' claims: the lowest App comment wins.
-    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"bumblebee"} -->' });
-    github.addComment(ref, { body: 'Claimed.\n<!-- forge-claim {"installation":4201,"organization":"graveler","runner":"r9","host":"h9"} -->', user: { login: 'graveler-forge[bot]', type: 'Bot' }, appId: 42 });
-    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"bumblebee","runner":"r1","host":"h1"} -->', user: { login: 'bumblebee-forge[bot]', type: 'Bot' }, appId: 41 });
+    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"acme"} -->' });
+    github.addComment(ref, { body: 'Claimed.\n<!-- forge-claim {"installation":4201,"organization":"globex","runner":"r9","host":"h9"} -->', user: { login: 'globex-forge[bot]', type: 'Bot' }, appId: 42 });
+    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"acme","runner":"r1","host":"h1"} -->', user: { login: 'acme-forge[bot]', type: 'Bot' }, appId: 41 });
 
-    const client = await connect(forgeOf('bumblebee-forge'));
+    const client = await connect(forgeOf('acme-forge'));
     const result = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: `https://github.com/${ref.replace('#', '/issues/')}` } });
     assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
     const issue = result.structuredContent;
@@ -171,7 +171,7 @@ describe('App mode', () => {
     assert.deepStrictEqual(issue.parent, { issue: 'https://github.com/giantswarm/epics/issues/1', assignee: 'epic-owner' });
     assert.deepStrictEqual(issue.openBlockedBy, [{ issue: 'https://github.com/giantswarm/roadmap/issues/301', title: 'Open blocker' }]);
     assert.strictEqual(issue.claim.ours, false);
-    assert.strictEqual(issue.claim.organization, 'graveler');
+    assert.strictEqual(issue.claim.organization, 'globex');
     assert.strictEqual(issue.claim.runner, 'r9');
     assert.strictEqual(issue.claim.claims, 2, 'the person\'s marker does not count');
     assert.strictEqual(issue.closedByApp, false);
@@ -188,10 +188,10 @@ describe('App mode', () => {
 
   it('says ours for its own claim, and closedByApp when its App closed the issue', async () => {
     const ref = 'giantswarm/roadmap#310';
-    github.addIssue(ref, { state: 'closed', closed_by: { login: 'bumblebee-forge[bot]', type: 'Bot' } });
+    github.addIssue(ref, { state: 'closed', closed_by: { login: 'acme-forge[bot]', type: 'Bot' } });
     github.addItem(roadmap, ref, { Status: 'Up Next ➡️' });
-    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"bumblebee"} -->', user: { login: 'bumblebee-forge[bot]', type: 'Bot' }, appId: 41 });
-    const client = await connect(forgeOf('bumblebee-forge'));
+    github.addComment(ref, { body: '<!-- forge-claim {"installation":4101,"organization":"acme"} -->', user: { login: 'acme-forge[bot]', type: 'Bot' }, appId: 41 });
+    const client = await connect(forgeOf('acme-forge'));
     const { structuredContent: issue } = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: ref } });
     assert.strictEqual(issue.claim.ours, true);
     assert.strictEqual(issue.closed, true);
@@ -201,7 +201,7 @@ describe('App mode', () => {
   });
 
   it('keeps writes listed, with their write annotations, and refuses to run them', async () => {
-    const client = await connect(forgeOf('bumblebee-forge'));
+    const client = await connect(forgeOf('acme-forge'));
     const { tools: listed } = await client.listTools();
     assert.strictEqual(listed.length, tools.length);
     assert.strictEqual(listed.find(t => t.name === 'update_issue_field').annotations.readOnlyHint, false);
@@ -212,7 +212,7 @@ describe('App mode', () => {
   });
 
   it('takes the priority class from the call\'s _meta', async () => {
-    const client = await connect(forgeOf('bumblebee-forge'));
+    const client = await connect(forgeOf('acme-forge'));
     const bad = await client.callTool({ name: 'list_issues', arguments: UP_NEXT, _meta: { [PRIORITY_META_KEY]: 'urgent' } });
     assert.strictEqual(bad.isError, true);
     assert.match(bad.content[0].text, /Unknown priority class 'urgent'/);
@@ -221,10 +221,10 @@ describe('App mode', () => {
   });
 
   it('never shares a token, cache entry or queue between two organizations\' Apps', async () => {
-    const bumblebee = forgeOf('bumblebee-forge');
-    const graveler = forgeOf('graveler-forge');
-    const a = await connect(bumblebee);
-    const b = await connect(graveler);
+    const acme = forgeOf('acme-forge');
+    const globex = forgeOf('globex-forge');
+    const a = await connect(acme);
+    const b = await connect(globex);
     await a.callTool({ name: 'list_issues', arguments: UP_NEXT });
     const aRequests = github.requests.filter(r => r.token);
     github.requests = [];
@@ -232,14 +232,14 @@ describe('App mode', () => {
     const bRequests = github.requests.filter(r => r.token);
     assert.ok(aRequests.every(r => r.installation === 4101));
     assert.ok(bRequests.every(r => r.installation === 4201));
-    assert.ok(bRequests.every(r => !r.ifNoneMatch), 'graveler\'s first read is not conditional on bumblebee\'s cache');
-    const [laneA] = bumblebee.lanes.values();
-    const [laneB] = graveler.lanes.values();
+    assert.ok(bRequests.every(r => !r.ifNoneMatch), 'globex\'s first read is not conditional on acme\'s cache');
+    const [laneA] = acme.lanes.values();
+    const [laneB] = globex.lanes.values();
     assert.notStrictEqual(laneA, laneB);
 
     // One App rate-limited: the other's lane goes on.
     github.failNext = { status: 429, message: 'secondary rate limit', headers: { 'retry-after': '60' } };
-    bumblebee.fieldsCache.clear();
+    acme.fieldsCache.clear();
     const limited = await a.callTool({ name: 'list_issues', arguments: UP_NEXT });
     assert.strictEqual(limited.isError, true);
     assert.ok(laneA.state().pausedForMs > 0);
@@ -252,7 +252,7 @@ describe('App mode', () => {
     const mine = github.addBoard({ owner: 'octocat', number: 5, nodeId: 'PVT_userboard', fields: FIELDS });
     github.addIssue('octocat/notes#1');
     github.addItem(mine, 'octocat/notes#1', { Status: 'Backlog 📦' });
-    const client = await connect(forgeOf('bumblebee-forge'));
+    const client = await connect(forgeOf('acme-forge'));
     const result = await client.callTool({ name: 'list_issues', arguments: { board: 'mine' } });
     assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
     assert.strictEqual(result.structuredContent.count, 1);
