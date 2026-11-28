@@ -39,7 +39,7 @@ describe('the caller check', () => {
     assert.deepStrictEqual([...Buffer.from(dexClientSubject(long), 'base64url').subarray(0, 3)], [0x0a, 0xc8, 0x01]);
   });
 
-  describe('with the organization\'s principal clients (Dex)', () => {
+  describe('with the organization\'s principal clients', () => {
     const config = () => ({ issuer: issuerUrl, audience: 'pro-client', organization: 'bumblebee', clients: ['bumblebee-principal'] });
     const own = () => ({ iss: issuerUrl, aud: ['pro-client', 'bumblebee-principal'], azp: 'bumblebee-principal', sub: dexClientSubject('bumblebee-principal'), exp: exp() });
 
@@ -61,20 +61,9 @@ describe('the caller check', () => {
     });
   });
 
-  describe('with an organization claim', () => {
-    const config = () => ({ issuer: issuerUrl, audience: 'forge-pro', organization: 'bumblebee' });
-
-    it('accepts the App\'s organization and refuses any other or none', async () => {
-      const claims = { iss: issuerUrl, aud: 'forge-pro', sub: 'x', exp: exp() };
-      const verifier = createCallerVerifier(config());
-      assert.strictEqual((await verifier.verifyAccessToken(token({ ...claims, organization: 'bumblebee' }))).extra.organization, 'bumblebee');
-      await assert.rejects(verifier.verifyAccessToken(token({ ...claims, organization: 'graveler' })), /graveler's/);
-      await assert.rejects(verifier.verifyAccessToken(token(claims)), /names no organization/);
-    });
-  });
-
   it('reads the principal clients from the environment', () => {
     const config = callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example/', PRO_APP_CALLER_AUDIENCE: 'pro-client', PRO_APP_CALLER_CLIENTS: 'bumblebee-principal, bumblebee-ci' }, 'bumblebee');
-    assert.deepStrictEqual(config, { issuer: 'https://dex.example', audience: 'pro-client', organization: 'bumblebee', organizationClaim: 'organization', clients: ['bumblebee-principal', 'bumblebee-ci'] });
+    assert.deepStrictEqual(config, { issuer: 'https://dex.example', audience: 'pro-client', organization: 'bumblebee', clients: ['bumblebee-principal', 'bumblebee-ci'] });
+    assert.throws(() => callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example', PRO_APP_CALLER_AUDIENCE: 'forge-pro' }, 'bumblebee'), /PRO_APP_CALLER_CLIENTS/);
   });
 });

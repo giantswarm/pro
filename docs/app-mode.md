@@ -25,9 +25,9 @@ is set too, so no person's token is ever within reach.
 | `PRO_APP_PRIVATE_KEY_FILE` | yes | The App's private key, a PEM file mounted from the organization's Secret. It is read again at each token mint, so a rotated key needs no restart. |
 | `PRO_APP_OWNER` | yes | The home account: the organization or user the App and the boards live on |
 | `PRO_APP_ORGANIZATION` | yes | The organization the App belongs to: the only one whose calls it serves |
-| `PRO_APP_CALLER_ISSUER`, `PRO_APP_CALLER_AUDIENCE` | over HTTP | The issuer and audience of the callers' tokens ([Callers](#callers)) |
-| `PRO_APP_CALLER_CLIENTS` | no | The organization's principal clients at the issuer (Dex), comma-separated: a caller's token must be one of these clients' own |
-| `PRO_APP_CALLER_ORGANIZATION_CLAIM` | no | Without `PRO_APP_CALLER_CLIENTS`: the token claim that names the calling organization, default `organization` |
+| `PRO_APP_CALLER_ISSUER` | over HTTP | The installation's Dex, which issues the callers' tokens ([Callers](#callers)) |
+| `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client, `forge-pro` |
+| `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `bumblebee-principal`: they map a token to `PRO_APP_ORGANIZATION` |
 | `GITHUB_API_URL` | no | GitHub's REST API root, default `https://api.github.com` |
 | `PRO_FORGE_REST_POINTS_PER_MINUTE` | no | The REST pace, default 600, at most 900 |
 | `PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE` | no | The GraphQL pace, default 1,000, at most 2,000 |
@@ -57,28 +57,32 @@ may do.
 
 pro learns the calling organization from one place: a verified token for its
 own audience. It never takes it from an argument, a header or a repository
-owner. Over HTTP, every MCP request carries the token as a bearer. pro checks
-it as follows:
+owner.
 
-- **The signature** is checked against the keys of `PRO_APP_CALLER_ISSUER`,
-  read through OIDC discovery. RS256, RS384, RS512, ES256 and ES384 are
-  accepted.
+**Where the token comes from.** The organization's principal is a Dex client
+acting as itself. muster obtains its token with client_credentials and
+`scope=openid audience:server:client_id:forge-pro`. It sends that token as
+`Authorization: Bearer` on every request to an MCPServer with
+`spec.auth.principalAudience: forge-pro`, and renews it before expiry. That
+MCPServer is reached only as its namespace's principal, never by a person.
+pro's Dex client lists the principal clients in `trustedPeers`.
+
+**What pro checks:**
+
+- **The signature,** against the keys of `PRO_APP_CALLER_ISSUER` (the
+  installation's Dex), read through OIDC discovery. RS256, RS384, RS512,
+  ES256 and ES384 are accepted.
 - **`iss`** must be that issuer.
-- **`aud`** must contain `PRO_APP_CALLER_AUDIENCE`, pro's own audience. A
-  token for devctl's audience isn't enough.
+- **`aud`** must contain `PRO_APP_CALLER_AUDIENCE`, pro's own Dex client
+  `forge-pro`. A token for `forge-devctl` isn't enough.
 - **`exp` and `nbf`** must make it current, with 30 seconds of skew.
-- **The organization** is then established in one of two ways:
-  - **With `PRO_APP_CALLER_CLIENTS` (Dex):**
-    - `azp` must be one of the organization's principal clients.
-    - `sub` must be Dex's subject of that client acting as itself: base64url
-      of the protobuf `{user_id: <client>}`, without a connector.
-    - So the token is the client's own (`client_credentials`), not that of a
-      person who signed in through the client.
-    - muster obtains it at Dex for the principal, with pro's client as the
-      audience. Pro's Dex client lists the principal clients in
-      `trustedPeers`.
-  - **Otherwise:** the claim `organization` (or
-    `PRO_APP_CALLER_ORGANIZATION_CLAIM`) must equal `PRO_APP_ORGANIZATION`.
+- **`azp`** must be one of `PRO_APP_CALLER_CLIENTS`, the organization's
+  principal clients. Dex adds no organization claim, so this configured
+  mapping is what makes the call `PRO_APP_ORGANIZATION`'s.
+- **`sub`** must be Dex's subject of that client acting as itself: base64url,
+  unpadded, of the protobuf `{user_id: <client>}` without a connector, that
+  is the bytes `0x0a, length, client`. So a person who signed in through the
+  principal client is refused.
 
 Any other call is answered 401 before any GitHub request: another
 organization's token, a token without the claim, a person's token, a wrong
@@ -88,14 +92,11 @@ caller's token is used only for the check and never goes to GitHub.
 
 Over stdio there is no caller to check: the local process is trusted.
 
-**Until muster forwards the token, runs can't call App mode over HTTP.**
-muster reaches an MCPServer in an organization's namespace over a shared
-connection. That connection carries no token naming the caller: muster
-refuses `forwardToken`, `tokenExchange` and the other per-caller settings
-there. Forwarding the principal's own token for the forge's audience is
-muster's follow-up to giantswarm/muster#1730. Without it, every call fails
-this check. That is deliberate: pro has no other way to verify the
-organization.
+**muster's side lands separately.** Forwarding the principal's token to an
+MCPServer with `spec.auth.principalAudience` comes in a muster change for
+giantswarm/muster#1730. Until it lands, runs can't call App mode over HTTP:
+pro has no other way to verify the organization, and it doesn't fall back to
+trusting the network.
 
 ## Tools
 

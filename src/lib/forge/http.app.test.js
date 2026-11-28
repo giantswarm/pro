@@ -18,6 +18,7 @@ const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { startHTTPServer } = await import('../mcp/http.js');
 const { Forge } = await import('./forge.js');
+const { dexClientSubject } = await import('./callers.js');
 
 const signer = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = { ...signer.publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
@@ -63,7 +64,7 @@ describe('App mode over HTTP', () => {
     pro = await startHTTPServer({
       port: 0,
       forge,
-      callers: { issuer: issuerUrl, audience: 'forge-pro', organization: 'bumblebee' }
+      callers: { issuer: issuerUrl, audience: 'forge-pro', organization: 'bumblebee', clients: ['bumblebee-principal'] }
     });
     proUrl = new URL(`http://127.0.0.1:${pro.address().port}/mcp`);
   });
@@ -85,18 +86,18 @@ describe('App mode over HTTP', () => {
   const exp = () => Math.floor(Date.now() / 1000) + 300;
 
   it('refuses, before any GitHub request, a call whose verified organization is not the App\'s', async () => {
-    const valid = { iss: issuerUrl, aud: 'forge-pro', sub: 'client:x', exp: exp() };
+    const own = client => ({ iss: issuerUrl, aud: ['forge-pro', client], azp: client, sub: dexClientSubject(client), exp: exp() });
     await assert.rejects(connect(null), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ ...valid, organization: 'graveler' })), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ ...valid })), /401|Unauthorized|invalid_token/i, 'no organization claim');
-    await assert.rejects(connect(token({ ...valid, organization: 'bumblebee', aud: 'forge-devctl' })), /401|Unauthorized|invalid_token/i, 'another server\'s audience');
-    await assert.rejects(connect(token({ ...valid, organization: 'bumblebee', exp: 1000 })), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ ...valid, organization: 'bumblebee', iss: 'http://elsewhere' })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token(own('graveler-principal'))), /401|Unauthorized|invalid_token/i, 'another organization\'s principal');
+    await assert.rejects(connect(token({ ...own('bumblebee-principal'), sub: 'a-person' })), /401|Unauthorized|invalid_token/i, 'a person through the client');
+    await assert.rejects(connect(token({ ...own('bumblebee-principal'), aud: ['forge-devctl', 'bumblebee-principal'] })), /401|Unauthorized|invalid_token/i, 'another server\'s audience');
+    await assert.rejects(connect(token({ ...own('bumblebee-principal'), exp: 1000 })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token({ ...own('bumblebee-principal'), iss: 'http://elsewhere' })), /401|Unauthorized|invalid_token/i);
     assert.strictEqual(github.requests.length, 0);
   });
 
   it('serves its own organization as the App, never sending the caller\'s token to GitHub', async () => {
-    const bearer = token({ iss: issuerUrl, aud: ['forge-pro'], sub: 'client:bumblebee', organization: 'bumblebee', exp: exp() });
+    const bearer = token({ iss: issuerUrl, aud: ['forge-pro', 'bumblebee-principal'], azp: 'bumblebee-principal', sub: dexClientSubject('bumblebee-principal'), exp: exp() });
     const client = await connect(bearer);
     const result = await client.callTool({ name: 'list_issues', arguments: {} });
     assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);

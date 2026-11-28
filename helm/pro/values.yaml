@@ -99,16 +99,15 @@ app:
   privateKeySecret:
     name: ""
     key: private-key.pem
-  # Callers: a token of this issuer for this audience (pro's Dex client),
-  # which is the own token of one of the organization's principal clients
-  # (azp, sub), or, without clients, whose organization claim names
-  # app.organization. Any other call is refused.
+  # Callers: the own token of one of the organization's principal clients
+  # (azp, and sub its Dex subject) from this issuer (the installation's Dex),
+  # for this audience (pro's Dex client, e.g. forge-pro). Any other call is
+  # refused before any GitHub request.
   callers:
     issuer: ""
-    audience: ""
+    audience: forge-pro
     # @schema item: string
     clients: []
-    organizationClaim: organization
   # Shares of GitHub's secondary limits (900 REST and 2,000 GraphQL points a minute).
   restPointsPerMinute: 600
   graphqlPointsPerMinute: 1000
