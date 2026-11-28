@@ -18,6 +18,12 @@
                         "audience": {
                             "type": "string"
                         },
+                        "clients": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
                         "issuer": {
                             "type": "string"
                         },

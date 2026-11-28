@@ -89,6 +89,9 @@ installation's token. This document is the contract between pro and
   for their own audience, verified on every MCP request.
 - It never comes from an argument, a header such as `X-Forge-Owner`, or a
   repository owner. [app-mode.md](app-mode.md#callers) has the claims.
+- With Dex, the token is the organization's principal client's own: `azp`
+  is one of the organization's principal clients, `aud` contains the forge
+  server's own Dex client, and `sub` is Dex's subject of that client.
 - Each server refuses a call whose verified organization isn't its App's,
   before any GitHub request. A token for pro's audience doesn't work at
   devctl, and the other way round.

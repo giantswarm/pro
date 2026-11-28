@@ -59,6 +59,10 @@ spec:
               value: {{ required "app.organization is required in App mode" .organization | quote }}
             - name: PRO_APP_CALLER_ORGANIZATION_CLAIM
               value: {{ .callers.organizationClaim | default "organization" | quote }}
+            {{- with .callers.clients }}
+            - name: PRO_APP_CALLER_CLIENTS
+              value: {{ join "," . | quote }}
+            {{- end }}
             - name: PRO_FORGE_REST_POINTS_PER_MINUTE
               value: {{ .restPointsPerMinute | quote }}
             - name: PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE
