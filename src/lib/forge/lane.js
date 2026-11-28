@@ -78,18 +78,33 @@ export class LaneRefusal extends Error {
 }
 
 /**
- * Whether a GraphQL document holds a mutation. Strings and comments are
- * removed first; anything that still reads `mutation` counts, so a doubtful
- * document is refused rather than sent.
+ * Whether a GraphQL document holds a mutation. One left-to-right scan drops
+ * comments, strings and block strings, so neither can hide a mutation from
+ * the check or fake one; anything that still reads `mutation` counts, and a
+ * doubtful document is refused rather than sent.
  * @param {string} document - The GraphQL document
  * @returns {boolean}
  */
 export function isGraphQLMutation(document) {
-  const stripped = String(document ?? '')
-    .replace(/"""[\s\S]*?"""/g, '')
-    .replace(/"(?:\\.|[^"\\])*"/g, '')
-    .replace(/#[^\n]*/g, '');
-  return /\bmutation\b/.test(stripped);
+  const text = String(document ?? '');
+  let code = '';
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '#') {
+      while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i++;
+    } else if (text.startsWith('"""', i)) {
+      const end = text.indexOf('"""', i + 3);
+      i = end === -1 ? text.length : end + 3;
+      code += ' ';
+    } else if (text[i] === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"' && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1;
+      i++;
+      code += ' ';
+    } else {
+      code += text[i++];
+    }
+  }
+  return /\bmutation\b/.test(code);
 }
 
 /** One installation's lane. */
@@ -150,12 +165,14 @@ export class Lane {
    * @param {string} [request.priority] - One of PRIORITIES; reads default to continuing, writes to write
    * @param {number} [request.maxWaitMs] - How long the request may wait for the lane
    * @param {(kind: string, cost: number) => void} [request.onCharge] - Told what the request cost
+   * @param {boolean} [request.readsOnly] - Refuse writes: the account has no installation of the App
+   * @param {AbortSignal} [request.signal] - Gives the request up while it waits or runs
    * @returns {Promise<{status: number, headers: Object, body: Buffer, cache: string}>}
    * @throws {LaneRefusal}
    */
-  async send({ method = 'GET', url, headers = {}, body, priority, maxWaitMs, onCharge }) {
+  async send({ method = 'GET', url, headers = {}, body, priority, maxWaitMs, onCharge, readsOnly = false, signal }) {
     try {
-      const job = this.prepare({ method, url, headers, body, priority, maxWaitMs, onCharge });
+      const job = this.prepare({ method, url, headers, body, priority, maxWaitMs, onCharge, readsOnly, signal });
       return await new Promise((resolve, reject) => {
         job.resolve = resolve;
         job.reject = reject;
@@ -169,7 +186,8 @@ export class Lane {
   }
 
   /** Validate and classify a request, refusing it before it is queued. */
-  prepare({ method, url, headers, body, priority, maxWaitMs, onCharge }) {
+  prepare({ method, url, headers, body, priority, maxWaitMs, onCharge, readsOnly, signal }) {
+    signal?.throwIfAborted();
     method = method.toUpperCase();
     const target = new URL(url, this.api);
     if (target.origin !== this.api.origin || !target.pathname.startsWith(this.api.pathname)) {
@@ -186,6 +204,9 @@ export class Lane {
       : !['GET', 'HEAD'].includes(method);
     if (isWrite && !this.writes) {
       throw new LaneRefusal('writes-off', `Writes are off in this forge server: ${kind === 'graphql' ? 'a GraphQL mutation' : `${method} ${path}`} was not sent`, { status: 403 });
+    }
+    if (isWrite && readsOnly) {
+      throw new LaneRefusal('not-installed', `The App is not installed on the account ${kind === 'graphql' ? 'this mutation' : path} is for: no write goes there through it`, { status: 403 });
     }
 
     priority = priority || (isWrite ? 'write' : 'continuing');
@@ -208,7 +229,7 @@ export class Lane {
     const job = {
       method, target, path, kind, isWrite, priority,
       cost: isWrite ? WRITE_COST : READ_COST,
-      headers: keptHeaders(headers), body, onCharge,
+      headers: keptHeaders(headers), body, onCharge, signal,
       deadline: now + (maxWaitMs ?? this.maxWaitMs)
     };
     const wait = this.estimateWait(job, now);
@@ -254,6 +275,10 @@ export class Lane {
           this.wake = null;
           continue;
         }
+        if (job.signal?.aborted) {
+          job.reject(job.signal.reason);
+          continue;
+        }
         this.charge(job, now);
         try {
           job.resolve(await this.dispatch(job));
@@ -273,7 +298,6 @@ export class Lane {
       for (let i = queue.length - 1; i >= 0; i--) {
         if (queue[i].deadline < now) {
           const [job] = queue.splice(i, 1);
-          this.stats.refused++;
           job.reject(new LaneRefusal('saturated', `The lane of installation ${this.installationId} is saturated: a ${job.priority} request waited past its limit`, { retryAfterMs: this.estimateWait(job, now) }));
         }
       }
@@ -329,19 +353,34 @@ export class Lane {
       else if (cached.lastModified) headers['if-modified-since'] = cached.lastModified;
     }
 
+    // A renamed repository or a transferred issue answers a redirect: a
+    // read follows it within the API, never outside it or to credentials.
     let response;
-    try {
-      response = await this.httpFetch(job.target.href, {
-        method: job.method,
-        headers,
-        body: job.body,
-        redirect: 'manual'
-      });
-    } catch (error) {
-      throw new LaneRefusal('upstream', `GitHub did not answer ${job.method} ${job.path}: ${error.message}`, { status: 502 });
+    let target = job.target;
+    for (let hop = 0; ; hop++) {
+      try {
+        response = await this.httpFetch(target.href, {
+          method: job.method,
+          headers,
+          body: job.body,
+          redirect: 'manual',
+          signal: job.signal
+        });
+      } catch (error) {
+        if (job.signal?.aborted) throw job.signal.reason;
+        throw new LaneRefusal('upstream', `GitHub did not answer ${job.method} ${job.path}: ${error.message}`, { status: 502 });
+      }
+      this.stats.sent++;
+      this.noteBudget(response.headers);
+      const location = response.headers.get('location');
+      if (![301, 302, 307, 308].includes(response.status) || !location || !['GET', 'HEAD'].includes(job.method) || hop >= 2) break;
+      const next = new URL(location, target);
+      const nextPath = `/${next.pathname.slice(this.api.pathname.length)}`;
+      if (next.origin !== this.api.origin || !next.pathname.startsWith(this.api.pathname) || FORBIDDEN_PATH.test(nextPath)) break;
+      await response.arrayBuffer();
+      this.charge(job, this.clock.now());
+      target = next;
     }
-    this.stats.sent++;
-    this.noteBudget(response.headers);
 
     if (response.status === 304 && cached) {
       this.stats.notModified++;
@@ -390,7 +429,6 @@ export class Lane {
     this.pausedUntil = Math.max(this.pausedUntil, until);
     for (const priority of PRIORITIES) {
       for (const job of this.queues[priority].splice(0)) {
-        this.stats.refused++;
         job.reject(new LaneRefusal('paused', `GitHub rate-limited installation ${this.installationId}`, { retryAfterMs: this.pausedUntil - now }));
       }
     }

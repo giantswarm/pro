@@ -21,6 +21,10 @@ const TOKEN_RENEW_MS = 5 * 60_000;
 const MIN_TOKEN_USE_MS = 10 * 60_000;
 /** How long "not installed on this account" is believed. */
 const NOT_INSTALLED_TTL_MS = 5 * 60_000;
+/** How long an installation is believed before it is read again, for changed permissions. */
+const INSTALLATION_TTL_MS = 60 * 60_000;
+/** App permissions that have no read level: a read-only token leaves them out. */
+const WRITE_ONLY_PERMISSIONS = new Set(['workflows', 'profile']);
 const API_VERSION = '2026-03-10';
 
 export class GitHubApp {
@@ -99,7 +103,7 @@ export class GitHubApp {
   async installation(owner) {
     const key = owner.toLowerCase();
     const known = this.installations.get(key);
-    if (known && (known.installation || this.now() < known.until)) return known.installation;
+    if (known && this.now() < known.until) return known.installation;
 
     let found = null;
     for (const path of [`/orgs/${encodeURIComponent(owner)}/installation`, `/users/${encodeURIComponent(owner)}/installation`]) {
@@ -117,7 +121,7 @@ export class GitHubApp {
         throw new Error(`Looking up the App's installation on ${owner} failed: HTTP ${status}${data?.message ? ` ${data.message}` : ''}`);
       }
     }
-    this.installations.set(key, { installation: found, until: this.now() + NOT_INSTALLED_TTL_MS });
+    this.installations.set(key, { installation: found, until: this.now() + (found ? INSTALLATION_TTL_MS : NOT_INSTALLED_TTL_MS) });
     return found;
   }
 
@@ -145,10 +149,17 @@ export class GitHubApp {
   }
 
   async mint(installation) {
+    // The installation as last read: its permissions may have changed.
+    const current = this.installations.get(installation.account.toLowerCase())?.installation;
+    const permissions = current?.id === installation.id ? current.permissions : installation.permissions;
     const body = this.writes
       ? undefined
-      : { permissions: Object.fromEntries(Object.keys(installation.permissions).map(name => [name, 'read'])) };
+      : { permissions: Object.fromEntries(Object.keys(permissions).filter(name => !WRITE_ONLY_PERMISSIONS.has(name)).map(name => [name, 'read'])) };
     const { status, data } = await this.request('POST', `/app/installations/${installation.id}/access_tokens`, body ?? {});
+    if (status === 404 || status === 422) {
+      // Uninstalled, reinstalled or its permissions changed: look it up anew.
+      this.installations.delete(installation.account.toLowerCase());
+    }
     if (status !== 201 || !data?.token || !Date.parse(data.expires_at)) {
       throw new Error(`Minting a token for installation ${installation.id} (${installation.account}) failed: HTTP ${status}${data?.message ? ` ${data.message}` : ''}`);
     }

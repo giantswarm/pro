@@ -76,10 +76,54 @@ describe('Lane', () => {
     assert.strictEqual(calls.length, 1);
   });
 
-  it('tells GraphQL mutations from queries', () => {
+  it('tells GraphQL mutations from queries, whatever comments and strings hold', () => {
     assert.strictEqual(isGraphQLMutation('mutation($id: ID!) { a }'), true);
     assert.strictEqual(isGraphQLMutation('query { search(query: "mutation") { issueCount } }'), false);
     assert.strictEqual(isGraphQLMutation('{ viewer { login } }'), false);
+    assert.strictEqual(isGraphQLMutation('query { a } # mutation'), false);
+    assert.strictEqual(isGraphQLMutation('{ a(b: """mutation""") }'), false);
+    // A quote in a comment must not hide what follows it.
+    assert.strictEqual(isGraphQLMutation('# "\nmutation { addStar(input: {}) { clientMutationId } }'), true);
+    assert.strictEqual(isGraphQLMutation('# """\nmutation { a }\n# """'), true);
+  });
+
+  it('refuses writes for an account without an installation, but not its reads', async () => {
+    const clock = new FakeClock();
+    const { fetch, calls } = upstream(clock);
+    const l = lane(clock, fetch, { writes: true });
+    assert.strictEqual((await refusal(l.send({ method: 'POST', url: `${API}/repos/other/r/issues`, body: '{}', readsOnly: true }))).reason, 'not-installed');
+    await l.send({ method: 'POST', url: `${API}/graphql`, body: JSON.stringify({ query: '{ repository(owner: "other", name: "r") { id } }' }), readsOnly: true });
+    assert.strictEqual(calls.length, 1, 'a GraphQL query is a read, though a POST');
+  });
+
+  it('follows a redirect within the API, and none outside it', async () => {
+    const clock = new FakeClock();
+    const { fetch, calls } = upstream(clock, url => {
+      if (url.endsWith('/repos/acme/old/issues/1')) return { status: 301, headers: { location: `${API}/repositories/7/issues/1` } };
+      if (url.endsWith('/repos/acme/away/issues/1')) return { status: 302, headers: { location: 'https://example.com/elsewhere' } };
+      if (url.endsWith('/repos/acme/creds/issues/1')) return { status: 302, headers: { location: `${API}/app/installations` } };
+      return { status: 200, body: '{"moved":true}' };
+    });
+    const l = lane(clock, fetch);
+    const moved = l.send({ url: `${API}/repos/acme/old/issues/1` });
+    await clock.advance(1000);
+    assert.strictEqual((await moved).body.toString(), '{"moved":true}');
+    for (const repo of ['away', 'creds']) {
+      const answer = l.send({ url: `${API}/repos/acme/${repo}/issues/1` });
+      await clock.advance(1000);
+      assert.strictEqual((await answer).status, 302, repo);
+    }
+    assert.deepStrictEqual(calls.map(c => new URL(c.url).pathname), ['/repos/acme/old/issues/1', '/repositories/7/issues/1', '/repos/acme/away/issues/1', '/repos/acme/creds/issues/1']);
+  });
+
+  it('counts each refusal once', async () => {
+    const clock = new FakeClock();
+    const l = lane(clock, upstream(clock).fetch, { restPointsPerMinute: 60, maxWaitMs: 1500 });
+    const sent = [1, 2].map(n => l.send({ url: `${API}/repos/acme/r/issues/${n}` }));
+    await refusal(l.send({ url: `${API}/repos/acme/r/issues/3` }));
+    await clock.advance(3000);
+    await Promise.all(sent);
+    assert.strictEqual(l.state().stats.refused, 1);
   });
 
   it('sends the highest waiting class first', async () => {

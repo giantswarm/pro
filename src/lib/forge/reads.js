@@ -123,6 +123,9 @@ async function boardFields(credential, boardKey, base) {
   return fields;
 }
 
+/** The board field types an entry's `fields` map shows. */
+const LISTED_DATA_TYPES = new Set(['single_select', 'status', 'iteration', 'date', 'text', 'number']);
+
 /** A REST field in the GraphQL shape buildProjectQuery reads. */
 function queryField(field) {
   const dataType = String(field.data_type || '').toUpperCase();
@@ -140,9 +143,15 @@ function queryField(field) {
   };
 }
 
-/** The field IDs to ask item values for: every field but the title, at most 50. */
+/**
+ * The field IDs to ask item values for, at most 50: the listed types first
+ * (Status and Priority among them), then the rest, never the title.
+ */
 function fieldIds(fields) {
-  return fields.filter(field => field.data_type !== 'title').slice(0, MAX_FIELD_IDS).map(field => field.id).join(',');
+  const wanted = fields.filter(field => field.data_type !== 'title');
+  const listed = wanted.filter(field => LISTED_DATA_TYPES.has(field.data_type));
+  const others = wanted.filter(field => !LISTED_DATA_TYPES.has(field.data_type));
+  return [...listed, ...others].slice(0, MAX_FIELD_IDS).map(field => field.id).join(',');
 }
 
 /** A field value as text: options, iterations, dates, text and numbers. */
@@ -155,8 +164,6 @@ function fieldValueText(value) {
   }
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 }
-
-const LISTED_DATA_TYPES = new Set(['single_select', 'status', 'iteration', 'date', 'text', 'number']);
 
 /** Board field values of an item: the compact map, Status and Priority. */
 function itemFields(item, fields) {
@@ -195,6 +202,27 @@ function laterOf(a, b) {
 function firstAssignee(issue) {
   return issue.assignees?.[0]?.login ?? issue.assignee?.login ?? '';
 }
+
+/**
+ * Map items with at most `limit` running at once. The lane sends one request
+ * at a time anyway; a bounded number of waiting reads keeps a large board's
+ * follow-up reads from filling the lane past its wait limit.
+ */
+async function mapLimited(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/** Follow-up reads of one call waiting in the lane at once. */
+const FOLLOW_UP_READS = 4;
 
 function remember(map, key, value) {
   if (map.size >= MAX_INDEX_ENTRIES) map.delete(map.keys().next().value);
@@ -281,7 +309,7 @@ export async function listIssuesAsApp(args, credential) {
   }
 
   const forge = credential.forge;
-  const issues = await Promise.all(entries.map(async ({ item, values }) => {
+  const issues = await mapLimited(entries, FOLLOW_UP_READS, async ({ item, values }) => {
     const issue = item.content;
     const { repo, number } = issueParts(issue.html_url);
     remember(forge.itemIndex, `${boardKey} ${issue.html_url.toLowerCase()}`, { id: item.id, nodeId: item.node_id });
@@ -314,7 +342,7 @@ export async function listIssuesAsApp(args, credential) {
     if (deps?.blocked_by > 0) entry.openBlockedBy = deps.blocked_by;
     if (deps?.blocking > 0) entry.openBlocking = deps.blocking;
     return entry;
-  }));
+  });
 
   const value = {
     count: issues.length,

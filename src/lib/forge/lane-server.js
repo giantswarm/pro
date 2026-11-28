@@ -82,8 +82,10 @@ export function laneHandler(forge) {
         maxWaitMs: maxWait !== undefined && Number.isFinite(Number(maxWait)) ? Number(maxWait) : undefined
       });
       const headers = { ...response.headers, 'x-forge-cache': response.cache };
-      if (headers.link) {
-        headers.link = headers.link.split(forge.apiUrl).join(`http://${req.headers.host}`);
+      // Pages and redirects within the API point back at the lane, so a
+      // client following them stays in it.
+      for (const name of ['link', 'location']) {
+        if (headers[name]) headers[name] = headers[name].split(forge.apiUrl).join(`http://${req.headers.host}`);
       }
       answer(res, { status: response.status, headers, body: response.body });
     } catch (error) {

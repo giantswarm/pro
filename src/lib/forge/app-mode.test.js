@@ -68,7 +68,7 @@ describe('App mode', () => {
     dir = await mkdtemp(join(tmpdir(), 'pro-app-mode-'));
     await app(41, 'bumblebee-forge');
     await app(42, 'graveler-forge');
-    github.install({ appId: 41, id: 4101, account: 'giantswarm' });
+    github.install({ appId: 41, id: 4101, account: 'giantswarm', permissions: { issues: 'write', organization_projects: 'read', metadata: 'read', pull_requests: 'write', workflows: 'write' } });
     github.install({ appId: 42, id: 4201, account: 'giantswarm' });
     github.install({ appId: 41, id: 4102, account: 'octocat', type: 'User', permissions: { organization_projects: 'read', issues: 'write' } });
 
@@ -123,7 +123,7 @@ describe('App mode', () => {
       'team:"Bumblebee🐝" status:"Up Next ➡️" kind:"Story 📑","Task 🗒️","Feature 💫","Bug 🐞"');
     const mint = github.requestsTo(/^POST \/app\/installations\/4101\/access_tokens$/)[0];
     assert.deepStrictEqual(JSON.parse(mint.body).permissions, { issues: 'read', organization_projects: 'read', metadata: 'read', pull_requests: 'read' },
-      'with writes off the token can only read');
+      'with writes off the token can only read; workflows has no read level and is left out');
     assert.ok(result._meta.nextPollMs >= 10_000);
     assert.deepStrictEqual(result._meta.forge, { rest: 3, graphql: 0 }, 'fields and two pages');
   });
@@ -306,6 +306,11 @@ describe('the lane endpoint', () => {
     assert.strictEqual(github.requests.length, before, 'none reached GitHub');
     const owned = await fetch(`${lane}/graphql`, { method: 'POST', headers: { 'x-forge-owner': 'giantswarm' }, body: JSON.stringify({ query: '{ viewer { login } }' }) });
     assert.strictEqual(owned.status, 200);
+    // An account without the App: its reads go through the home lane, a
+    // GraphQL query included.
+    const elsewhere = await fetch(`${lane}/graphql`, { method: 'POST', headers: { 'x-forge-owner': 'kubernetes' }, body: JSON.stringify({ query: '{ repository(owner: "kubernetes", name: "k") { id } }' }) });
+    assert.strictEqual(elsewhere.status, 200);
+    assert.strictEqual(github.requests.at(-1).installation, 5101);
   });
 
   it('answers the lane\'s numbers and paces devctl\'s observations', async () => {

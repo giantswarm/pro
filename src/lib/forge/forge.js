@@ -7,7 +7,10 @@
  */
 
 import { GitHubApp } from './app.js';
-import { Lane, LaneRefusal, PRIORITIES, DEFAULT_REST_POINTS_PER_MINUTE, DEFAULT_GRAPHQL_POINTS_PER_MINUTE } from './lane.js';
+import {
+  Lane, LaneRefusal, PRIORITIES, DEFAULT_REST_POINTS_PER_MINUTE, DEFAULT_GRAPHQL_POINTS_PER_MINUTE,
+  REST_SECONDARY_LIMIT, GRAPHQL_SECONDARY_LIMIT
+} from './lane.js';
 
 export const DEFAULT_API_URL = 'https://api.github.com';
 
@@ -138,7 +141,7 @@ export class LaneCredential {
   async fetch(input, init = {}) {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
     const method = (init.method || 'GET').toUpperCase();
-    const response = await this.send({ method, url: url.href, headers: init.headers, body: init.body });
+    const response = await this.send({ method, url: url.href, headers: init.headers, body: init.body, signal: init.signal });
     const empty = response.status === 204 || response.status === 304 || method === 'HEAD';
     return new Response(empty ? null : response.body, { status: response.status, headers: response.headers });
   }
@@ -147,18 +150,18 @@ export class LaneCredential {
    * Send one request through the lane of the account it touches.
    * @returns {Promise<{status: number, headers: Object, body: Buffer, cache: string}>}
    */
-  async send({ method = 'GET', url, headers, body, priority, maxWaitMs }) {
+  async send({ method = 'GET', url, headers, body, priority, maxWaitMs, signal }) {
     const path = new URL(url).pathname.slice(new URL(this.baseUrl).pathname.replace(/\/$/, '').length);
     const owner = ownerOfPath(path) ?? this.owner ?? this.forge.homeOwner;
     let lane;
     try {
       const chosen = await this.forge.laneFor(owner);
       lane = chosen.lane;
-      if (!chosen.installed && !['GET', 'HEAD'].includes(method.toUpperCase())) {
-        throw new LaneRefusal('not-installed', `The App is not installed on ${owner}: no write goes there through it`, { status: 403 });
-      }
+      // The home lane serves an account without an installation for reads
+      // only; the lane tells reads from writes (a GraphQL query is a POST).
       return await lane.send({
-        method, url, headers, body, maxWaitMs,
+        method, url, headers, body, maxWaitMs, signal,
+        readsOnly: !chosen.installed,
         priority: priority ?? this.priority,
         onCharge: (kind, cost) => {
           const points = this.charged.get(lane) ?? { rest: 0, graphql: 0 };
@@ -245,6 +248,14 @@ export function forgeConfigFromEnv(env) {
     cacheBytes: number('PRO_FORGE_CACHE_MB', 64) * 1024 * 1024,
     laneAddress: env.PRO_FORGE_LANE_ADDRESS || ''
   };
+  for (const [name, value, limit] of [
+    ['PRO_FORGE_REST_POINTS_PER_MINUTE', config.restPointsPerMinute, REST_SECONDARY_LIMIT],
+    ['PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE', config.graphqlPointsPerMinute, GRAPHQL_SECONDARY_LIMIT]
+  ]) {
+    if (Number.isFinite(value) && (value <= 0 || value > limit)) {
+      problems.push(`${name} must be above 0 and at most GitHub's secondary limit of ${limit} points a minute, got ${value}`);
+    }
+  }
   if (problems.length) throw new Error(`App mode (PRO_APP_ID is set): ${problems.join('; ')}`);
   return config;
 }
