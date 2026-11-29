@@ -55,7 +55,7 @@ async function repositoryStatuses(owner, repo, credential) {
   if (cached && now < cached.until) return cached.options;
 
   const options = await fetchPaginated(REPOSITORY_STATUSES, { owner, repo, first: PAGE_SIZE },
-    result => result.repository.planningStatuses, credential);
+    result => result.repository.planningStatuses, credential.forOwner(owner));
   appMode.statusesCache.set(key, { options, until: now + STATUS_TTL_MS });
   return options;
 }

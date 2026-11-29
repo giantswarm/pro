@@ -495,7 +495,7 @@ describe('repository issue boards', () => {
       assert.deepStrictEqual(JSON.parse(resource.contents[0].text).fields, { Status: options });
       assert.strictEqual(github.requests.length, before);
     }
-    assert.deepStrictEqual(github.requestsTo(/\/graphql$/).map(r => r.installation), [6102, 6102, 6102, 6102]);
+    assert.deepStrictEqual(github.requestsTo(/\/graphql$/).map(r => r.installation), [6101, 6101, 6101, 6101], 'statuses read as the board owner\'s installation');
     assert.ok(!(await client.listResources()).resources.some(r => r.uri === 'statuses://overview'));
   });
 
