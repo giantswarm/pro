@@ -117,3 +117,30 @@ app:
 # Further containers of the pod, such as devctl serve, which uses the lane
 # endpoint above and holds no GitHub credential of its own.
 extraContainers: []
+
+networkPolicy:
+  # -- Install the ingress and Cilium egress policies when app.enabled is true.
+  enabled: true
+  muster:
+    # -- Namespace containing the muster callers.
+    namespace: muster  # @schema required: true ; minLength: 1
+    # -- Pod labels that muster must also match in that namespace.
+    podLabels:  # @schema required: true ; skipProperties: true ; minProperties: 1 ; additionalProperties: {type: string}
+      app.kubernetes.io/name: muster
+  # -- Entry in service.extraPorts for devctl MCP. Its TCP targetPort is allowed from muster.
+  devctlServicePortName: devctl  # @schema required: true ; minLength: 1
+  dns:
+    # -- Namespace and k8s-app label of the cluster DNS pods.
+    namespace: kube-system  # @schema required: true ; minLength: 1
+    k8sApp: kube-dns  # @schema required: true ; minLength: 1
+    # -- DNS pod port for TCP and UDP queries.
+    port: 53  # @schema required: true ; minimum: 1 ; maximum: 65535
+  dexEndpoint:
+    # -- Select Dex pods when app.callers.issuer resolves to an in-cluster Service.
+    # By default the policy uses the HTTPS host and port from the issuer URL.
+    enabled: false
+    namespace: dex  # @schema required: true ; minLength: 1
+    podLabels:  # @schema required: true ; skipProperties: true ; minProperties: 1 ; additionalProperties: {type: string}
+      app.kubernetes.io/name: dex
+    # -- Dex pod port behind the issuer Service.
+    port: 5556  # @schema required: true ; minimum: 1 ; maximum: 65535

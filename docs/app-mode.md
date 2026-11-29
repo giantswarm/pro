@@ -36,6 +36,44 @@ replica with strategy `Recreate`. It mounts the key Secret into pro's
 container only. `extraContainers` adds `devctl serve`, and
 `service.extraPorts` exposes its MCP port.
 
+## Network policies
+
+With `app.enabled: true`, the chart installs a Kubernetes NetworkPolicy for
+ingress and a CiliumNetworkPolicy for egress. Both select this release's pods.
+The Cilium policy requires the Cilium CRD and its DNS proxy. Set
+`networkPolicy.enabled: false` when the installation supplies its own policies.
+With App mode off (the chart default), the chart creates no network policies.
+Existing cluster and namespace policies continue to govern pro's traffic.
+
+| Source | Destination | Allowed traffic |
+| --- | --- | --- |
+| muster | pro | TCP to `service.port` (default 8080) |
+| muster | devctl in the same pod as pro | TCP to the target of the `devctl` entry in `service.extraPorts`, when present |
+| pro pod | Cluster DNS | TCP and UDP queries for `api.github.com` and the Dex issuer hostname |
+| pro pod | `api.github.com` | TCP 443 for the GitHub API |
+| pro pod | Dex | OIDC discovery and signing keys on the HTTPS port in `app.callers.issuer` (default 443) |
+
+The caller must match both `networkPolicy.muster.namespace` (default `muster`)
+and `networkPolicy.muster.podLabels` (default `app.kubernetes.io/name: muster`).
+Use `networkPolicy.devctlServicePortName` if the devctl Service port has another
+name. The policy follows its numeric or named `targetPort`, or its `port` when
+`targetPort` is omitted. If you change pro's listener port, set `HTTP_PORT` in
+`env` to match `service.port`. devctl reaches pro's lane over pod loopback,
+which needs no ingress or egress rule. The chart tests include a
+[two-container values example](../helm/pro/tests/values/app.yaml).
+
+The default resolver is `k8s-app: kube-dns` in `kube-system`, on port 53.
+Adjust `networkPolicy.dns` for another resolver. The pod uses `ndots:1` so
+queries for the fully qualified issuer and GitHub names reach the resolver
+before Kubernetes tries search suffixes.
+
+By default, the issuer must have a fully qualified HTTPS hostname, with its
+signing keys served on the same host and port. When that hostname resolves to
+an in-cluster Service, Cilium needs a rule for the backend pods. Set
+`networkPolicy.dexEndpoint.enabled: true` and configure its `namespace`,
+`podLabels` and pod `port`. This replaces the issuer FQDN rule. GitHub
+continues to use an exact `toFQDNs` match.
+
 ## What the App needs
 
 | Permission | For |

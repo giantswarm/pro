@@ -1,0 +1,25 @@
+suite: App mode DNS resolution
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: looks up fully qualified issuer and GitHub names first
+    values:
+      - values/app.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.dnsConfig.options
+          value: [{name: ndots, value: "1"}]
+
+  - it: preserves pod DNS defaults outside App mode
+    asserts:
+      - notExists:
+          path: spec.template.spec.dnsConfig
+
+  - it: preserves pod DNS defaults when the policy is disabled
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - notExists:
+          path: spec.template.spec.dnsConfig

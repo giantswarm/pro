@@ -1,0 +1,104 @@
+suite: App mode MCP ingress
+templates:
+  - templates/networkpolicy.yaml
+release:
+  name: example
+tests:
+  - it: leaves network policy to the installation outside App mode
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: omits ingress when the installation manages App policies
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: allows only muster in its namespace to the two MCP pod ports
+    values:
+      - values/app.yaml
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: pro
+                app.kubernetes.io/instance: example
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: muster
+                    podSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: muster
+                ports:
+                  - {port: 8080, protocol: TCP}
+                  - {port: devctl-mcp, protocol: TCP}
+
+  - it: follows the configured caller and pod ports and skips other services
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.muster.namespace: automation
+      networkPolicy.muster.podLabels:
+        app.kubernetes.io/name: workflow-server
+      networkPolicy.devctlServicePortName: tools
+      service.port: 9080
+      service.extraPorts:
+        - {name: metrics, port: 9090}
+        - {name: tools, port: 80, targetPort: 9082}
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: automation
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: workflow-server
+              ports:
+                - {port: 9080, protocol: TCP}
+                - {port: 9082, protocol: TCP}
+
+  - it: uses the Service port when devctl has no explicit targetPort
+    values:
+      - values/app.yaml
+    set:
+      service.extraPorts:
+        - {name: devctl, port: 8082}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports[1]
+          value: {port: 8082, protocol: TCP}
+
+  - it: exposes only pro when devctl has no MCP Service port
+    values:
+      - values/app.yaml
+    set:
+      service.extraPorts: []
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value: [{port: 8080, protocol: TCP}]
+
+  - it: does not grant TCP access for a UDP Service port
+    values:
+      - values/app.yaml
+    set:
+      service.extraPorts:
+        - {name: devctl, port: 8082, protocol: UDP}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value: [{port: 8080, protocol: TCP}]

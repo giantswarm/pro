@@ -25,6 +25,13 @@ spec:
       labels:
         {{- include "pro.selectorLabels" . | nindent 8 }}
     spec:
+      {{- if and .Values.app.enabled .Values.networkPolicy.enabled }}
+      # Query the issuer and GitHub by their exact DNS names before trying search suffixes.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

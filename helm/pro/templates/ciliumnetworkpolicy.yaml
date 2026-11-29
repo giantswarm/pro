@@ -1,0 +1,62 @@
+{{- if and .Values.app.enabled .Values.networkPolicy.enabled }}
+{{- $issuer := urlParse .Values.app.callers.issuer }}
+{{- $issuerHost := required "app.callers.issuer must include the Dex hostname" $issuer.hostname | lower }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "pro.fullname" . }}
+  labels:
+    {{- include "pro.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "pro.selectorLabels" . | nindent 6 }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Values.networkPolicy.dns.namespace | quote }}
+            k8s:k8s-app: {{ .Values.networkPolicy.dns.k8sApp | quote }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.networkPolicy.dns.port | quote }}
+              protocol: UDP
+            - port: {{ .Values.networkPolicy.dns.port | quote }}
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: api.github.com
+              - matchName: {{ $issuerHost | quote }}
+    - toFQDNs:
+        - matchName: api.github.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    {{- $dex := .Values.networkPolicy.dexEndpoint }}
+    {{- if $dex.enabled }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $dex.namespace | quote }}
+            {{- range $key, $value := $dex.podLabels }}
+            {{ printf "k8s:%s" $key | quote }}: {{ $value | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ $dex.port | quote }}
+              protocol: TCP
+    {{- else }}
+    {{- if ne $issuer.scheme "https" }}
+      {{- fail "app.callers.issuer must be an HTTPS URL with a hostname for DNS-based Dex egress" }}
+    {{- end }}
+    {{- $port := regexFind ":[0-9]+$" $issuer.host | trimPrefix ":" | default "443" | int }}
+    {{- if or (lt $port 1) (gt $port 65535) }}
+      {{- fail "app.callers.issuer port must be between 1 and 65535" }}
+    {{- end }}
+    - toFQDNs:
+        - matchName: {{ $issuerHost | quote }}
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+    {{- end }}
+{{- end }}

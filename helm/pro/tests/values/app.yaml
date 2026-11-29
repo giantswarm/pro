@@ -1,0 +1,30 @@
+app:
+  enabled: true
+  id: "12345"
+  organization: example
+  owner: example
+  privateKeySecret:
+    name: example-app-key
+  callers:
+    issuer: https://dex.example.org/auth
+    clients:
+      - example-principal
+extraContainers:
+  - name: devctl
+    image: registry.example.org/devctl:test
+    args:
+      - serve
+      - --address=:8082
+      - --lane=http://127.0.0.1:8081/
+      - --app-organization=example
+      - --app-owner=example
+      - --app-caller-issuer=https://dex.example.org/auth
+      - --app-caller-clients=example-principal
+    ports:
+      - name: devctl-mcp
+        containerPort: 8082
+service:
+  extraPorts:
+    - name: devctl
+      port: 80
+      targetPort: devctl-mcp

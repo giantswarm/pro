@@ -183,6 +183,105 @@
         "nameOverride": {
             "type": "string"
         },
+        "networkPolicy": {
+            "type": "object",
+            "required": [
+                "devctlServicePortName"
+            ],
+            "additionalProperties": false,
+            "properties": {
+                "devctlServicePortName": {
+                    "type": "string",
+                    "description": "Entry in service.extraPorts for devctl MCP. Its TCP targetPort is allowed from muster.",
+                    "minLength": 1
+                },
+                "dexEndpoint": {
+                    "type": "object",
+                    "required": [
+                        "namespace",
+                        "podLabels",
+                        "port"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Select Dex pods when app.callers.issuer resolves to an in-cluster Service. By default the policy uses the HTTPS host and port from the issuer URL."
+                        },
+                        "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        },
+                        "port": {
+                            "type": "integer",
+                            "description": "Dex pod port behind the issuer Service.",
+                            "maximum": 65535,
+                            "minimum": 1
+                        }
+                    }
+                },
+                "dns": {
+                    "type": "object",
+                    "required": [
+                        "namespace",
+                        "k8sApp",
+                        "port"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "k8sApp": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "namespace": {
+                            "type": "string",
+                            "description": "Namespace and k8s-app label of the cluster DNS pods.",
+                            "minLength": 1
+                        },
+                        "port": {
+                            "type": "integer",
+                            "description": "DNS pod port for TCP and UDP queries.",
+                            "maximum": 65535,
+                            "minimum": 1
+                        }
+                    }
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Install the ingress and Cilium egress policies when app.enabled is true."
+                },
+                "muster": {
+                    "type": "object",
+                    "required": [
+                        "namespace",
+                        "podLabels"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "namespace": {
+                            "type": "string",
+                            "description": "Namespace containing the muster callers.",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "description": "Pod labels that muster must also match in that namespace.",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        }
+                    }
+                }
+            }
+        },
         "nodeSelector": {
             "type": "object",
             "additionalProperties": false

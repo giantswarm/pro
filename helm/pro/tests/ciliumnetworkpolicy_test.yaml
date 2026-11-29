@@ -1,0 +1,115 @@
+suite: App mode DNS and API egress
+templates:
+  - templates/ciliumnetworkpolicy.yaml
+release:
+  name: example
+tests:
+  - it: needs no Cilium policy outside App mode
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: omits egress when the installation manages App policies
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: allows only GitHub and the issuer over HTTPS and their DNS queries
+    values:
+      - values/app.yaml
+    asserts:
+      - isKind:
+          of: CiliumNetworkPolicy
+      - equal:
+          path: spec
+          value:
+            endpointSelector:
+              matchLabels:
+                app.kubernetes.io/name: pro
+                app.kubernetes.io/instance: example
+            egress:
+              - toEndpoints:
+                  - matchLabels:
+                      k8s:io.kubernetes.pod.namespace: kube-system
+                      k8s:k8s-app: kube-dns
+                toPorts:
+                  - ports:
+                      - {port: "53", protocol: UDP}
+                      - {port: "53", protocol: TCP}
+                    rules:
+                      dns:
+                        - matchName: api.github.com
+                        - matchName: dex.example.org
+              - toFQDNs:
+                  - matchName: api.github.com
+                toPorts:
+                  - ports: [{port: "443", protocol: TCP}]
+              - toFQDNs:
+                  - matchName: dex.example.org
+                toPorts:
+                  - ports: [{port: "443", protocol: TCP}]
+
+  - it: uses the resolver pod port and the issuer URL's host and explicit port
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.dns: {namespace: system, k8sApp: coredns, port: 1053}
+      app.callers.issuer: https://login.example.net:8443/dex
+    asserts:
+      - equal:
+          path: spec.egress[0]
+          value:
+            toEndpoints:
+              - matchLabels:
+                  k8s:io.kubernetes.pod.namespace: system
+                  k8s:k8s-app: coredns
+            toPorts:
+              - ports:
+                  - {port: "1053", protocol: UDP}
+                  - {port: "1053", protocol: TCP}
+                rules:
+                  dns:
+                    - matchName: api.github.com
+                    - matchName: login.example.net
+      - equal:
+          path: spec.egress[2]
+          value:
+            toFQDNs: [{matchName: login.example.net}]
+            toPorts:
+              - ports: [{port: "8443", protocol: TCP}]
+
+  - it: selects the in-cluster Dex backend when the issuer points to a Service
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.dexEndpoint:
+        enabled: true
+        namespace: identity
+        podLabels: {app.kubernetes.io/name: issuer}
+        port: 5554
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 3
+      - equal:
+          path: spec.egress[2]
+          value:
+            toEndpoints:
+              - matchLabels:
+                  k8s:io.kubernetes.pod.namespace: identity
+                  k8s:app.kubernetes.io/name: issuer
+            toPorts:
+              - ports: [{port: "5554", protocol: TCP}]
+
+  - it: rejects an external issuer port that would open every port
+    values:
+      - values/app.yaml
+    set:
+      app.callers.issuer: https://dex.example.org:0
+    asserts:
+      - failedTemplate:
+          errorMessage: app.callers.issuer port must be between 1 and 65535
