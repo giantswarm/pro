@@ -122,8 +122,8 @@ networkPolicy:
   # -- Install the ingress and Cilium egress policies when app.enabled is true.
   enabled: true
   muster:
-    # -- Namespace containing the muster callers.
-    namespace: muster  # @schema required: true ; minLength: 1
+    # -- Namespace containing the muster callers; the agent platform installs muster in agent-platform.
+    namespace: agent-platform  # @schema required: true ; minLength: 1
     # -- Pod labels that muster must also match in that namespace.
     podLabels:  # @schema required: true ; skipProperties: true ; minProperties: 1 ; additionalProperties: {type: string}
       app.kubernetes.io/name: muster
@@ -139,7 +139,7 @@ networkPolicy:
     # -- Select Dex pods when app.callers.issuer resolves to an in-cluster Service.
     # By default the policy uses the HTTPS host and port from the issuer URL.
     enabled: false
-    namespace: dex  # @schema required: true ; minLength: 1
+    namespace: agent-platform  # @schema required: true ; minLength: 1
     podLabels:  # @schema required: true ; skipProperties: true ; minProperties: 1 ; additionalProperties: {type: string}
       app.kubernetes.io/name: dex
     # -- Dex pod port behind the issuer Service.

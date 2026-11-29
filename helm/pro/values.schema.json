@@ -267,7 +267,7 @@
                     "properties": {
                         "namespace": {
                             "type": "string",
-                            "description": "Namespace containing the muster callers.",
+                            "description": "Namespace containing the muster callers; the agent platform installs muster in agent-platform.",
                             "minLength": 1
                         },
                         "podLabels": {

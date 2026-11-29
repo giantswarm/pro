@@ -36,7 +36,7 @@ tests:
               - from:
                   - namespaceSelector:
                       matchLabels:
-                        kubernetes.io/metadata.name: muster
+                        kubernetes.io/metadata.name: agent-platform
                     podSelector:
                       matchLabels:
                         app.kubernetes.io/name: muster

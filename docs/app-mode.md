@@ -53,8 +53,9 @@ Existing cluster and namespace policies continue to govern pro's traffic.
 | pro pod | `api.github.com` | TCP 443 for the GitHub API |
 | pro pod | Dex | OIDC discovery and signing keys on the HTTPS port in `app.callers.issuer` (default 443) |
 
-The caller must match both `networkPolicy.muster.namespace` (default `muster`)
-and `networkPolicy.muster.podLabels` (default `app.kubernetes.io/name: muster`).
+The caller must match both `networkPolicy.muster.namespace` (default
+`agent-platform`, where the agent platform installs muster) and
+`networkPolicy.muster.podLabels` (default `app.kubernetes.io/name: muster`).
 Use `networkPolicy.devctlServicePortName` if the devctl Service port has another
 name. The policy follows its numeric or named `targetPort`, or its `port` when
 `targetPort` is omitted. If you change pro's listener port, set `HTTP_PORT` in
@@ -70,7 +71,8 @@ before Kubernetes tries search suffixes.
 By default, the issuer must have a fully qualified HTTPS hostname, with its
 signing keys served on the same host and port. When that hostname resolves to
 an in-cluster Service, Cilium needs a rule for the backend pods. Set
-`networkPolicy.dexEndpoint.enabled: true` and configure its `namespace`,
+`networkPolicy.dexEndpoint.enabled: true` and configure its `namespace`
+(default `agent-platform`, as muster's),
 `podLabels` and pod `port`. This replaces the issuer FQDN rule. GitHub
 continues to use an exact `toFQDNs` match.
 
