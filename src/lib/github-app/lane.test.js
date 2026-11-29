@@ -76,6 +76,20 @@ describe('Lane', () => {
     assert.strictEqual(calls.length, 1);
   });
 
+  it('lets the installation\'s repository list through, and no other installation path', async () => {
+    const clock = new FakeClock();
+    const { fetch, calls } = upstream(clock);
+    const l = lane(clock, fetch, { writes: true });
+    for (const [method, path] of [['POST', '/installation/repositories'], ['GET', '/installation/token'],
+      ['DELETE', '/installation/token'], ['GET', '/installation/repositories/1']]) {
+      const request = { method, url: `${API}${path}`, ...(method === 'POST' ? { body: '{}' } : {}) };
+      assert.strictEqual((await refusal(l.send(request))).reason, 'forbidden-path', `${method} ${path}`);
+    }
+    assert.strictEqual(calls.length, 0);
+    await l.send({ url: `${API}/installation/repositories?per_page=100` });
+    assert.strictEqual(calls.length, 1);
+  });
+
   it('tells GraphQL mutations from queries, whatever comments and strings hold', () => {
     assert.strictEqual(isGraphQLMutation('mutation($id: ID!) { a }'), true);
     assert.strictEqual(isGraphQLMutation('query { search(query: "mutation") { issueCount } }'), false);

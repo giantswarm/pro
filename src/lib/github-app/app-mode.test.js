@@ -17,7 +17,9 @@ process.env.PRO_APP_ID = '41';
 process.env.PRO_EXTRA_BOARDS = JSON.stringify({
   mine: { id: 'PVT_userboard', number: 5, owner: 'octocat', name: 'My Board' },
   labels: { kind: 'issues', owner: 'user-a', labels: { 'Up Next': 'up-next', Waiting: 'on-hold' } },
-  statuses: { kind: 'issues', owner: 'user-a', repositories: ['repo-a', 'repo-b'], signal: 'status' }
+  statuses: { kind: 'issues', owner: 'user-a', repositories: ['repo-a', 'repo-b'], signal: 'status' },
+  unreadable: { kind: 'issues', owner: 'user-a', repositories: ['repo-a', 'repo-x'] },
+  uninstalled: { kind: 'issues', owner: 'user-z' }
 });
 delete process.env.GITHUB_API_TOKEN;
 
@@ -531,6 +533,17 @@ describe('repository issue boards', () => {
       const outside = await call(client, 'update_issue_field', board, { issueUrl: 'user-a/repo-c#1', fieldName: 'Status', value: 'Todo' });
       assert.match(outside.content[0].text, /outside repository issue board/);
     }
+  });
+
+  it('refuses a list visibly when a repository is unreadable or the owner has no installation', async () => {
+    const client = await clientFor(undefined);
+    const unreadable = await call(client, 'list_issues', 'unreadable', { filters: { Status: 'Up Next' } });
+    assert.strictEqual(unreadable.isError, true);
+    assert.match(unreadable.content[0].text, /Reading issues of user-a\/repo-x: HTTP 404/);
+    const uninstalled = await call(client, 'list_issues', 'uninstalled', { filters: { Status: 'Up Next' } });
+    assert.strictEqual(uninstalled.isError, true);
+    assert.match(uninstalled.content[0].text, /not installed on user-z/);
+    assert.ok(!github.requestsTo(/\/installation\/repositories|\/repos\/user-z\//).length, 'no repository read for an account without an installation');
   });
 
   it('refuses unsupported tools and field updates on repository issue boards', async () => {

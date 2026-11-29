@@ -351,6 +351,12 @@ export class FakeGitHub {
 
     const repoIssues = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(url.pathname);
     if (repoIssues) {
+      // As for a private repository: invisible outside the token's installation.
+      const install = [...this.installations.values()].find(i => i.id === grant.installationId);
+      const [repoOwner, repoName] = repoIssues[1].split('/');
+      if (install.account.toLowerCase() !== repoOwner.toLowerCase() || !install.repositories.some(name => name.toLowerCase() === repoName.toLowerCase())) {
+        return send(404, { message: 'Not Found' });
+      }
       const state = url.searchParams.get('state') ?? 'open';
       const assignee = url.searchParams.get('assignee');
       const labels = url.searchParams.get('labels')?.toLowerCase().split(',') ?? [];
