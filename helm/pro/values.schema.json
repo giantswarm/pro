@@ -16,7 +16,8 @@
                     "additionalProperties": false,
                     "properties": {
                         "audience": {
-                            "type": "string"
+                            "type": "string",
+                            "default": "pro"
                         },
                         "clients": {
                             "type": "array",

@@ -12,7 +12,7 @@
 
 import { Octokit } from '@octokit/rest';
 import { logger } from './logger.js';
-import { LaneCredential } from './forge/forge.js';
+import { LaneCredential } from './github-app/app-mode.js';
 
 /**
  * Default Octokit instance (uses GITHUB_API_TOKEN env var).

@@ -48,7 +48,7 @@ import {
   DEFAULT_MAX_PER_ISSUE
 } from '../comments.js';
 import { READ_ONLY, additiveWrite, destructiveWrite } from './annotations.js';
-import { listIssuesAsApp, getIssueDetailsAsApp } from '../forge/reads.js';
+import { listIssuesAsApp, getIssueDetailsAsApp } from '../github-app/reads.js';
 
 /**
  * Extract the GitHub token from MCP request extra context.
@@ -180,8 +180,8 @@ export const listIssuesTool = {
 
 export async function handleListIssues(args, extra) {
   try {
-    if (extra?.forgeCredential) {
-      return await listIssuesAsApp(args, extra.forgeCredential);
+    if (extra?.laneCredential) {
+      return await listIssuesAsApp(args, extra.laneCredential);
     }
     const token = extractToken(extra);
     const board = args.board || DEFAULT_BOARD;
@@ -288,8 +288,8 @@ export async function handleGetIssueDetails(args, extra) {
       return { error: 'get_issue_details takes either itemId (the board item ID) or issueUrl (the issue\'s URL or owner/repo#number), not both and not neither.' };
     }
     logger.info('MCP: Getting issue details', { itemId: args.itemId, issueUrl: args.issueUrl, board: args.board });
-    if (extra?.forgeCredential) {
-      return await getIssueDetailsAsApp(args, extra.forgeCredential);
+    if (extra?.laneCredential) {
+      return await getIssueDetailsAsApp(args, extra.laneCredential);
     }
     const token = extractToken(extra);
     let itemId = args.itemId;

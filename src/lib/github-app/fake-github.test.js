@@ -349,10 +349,10 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) describe('FakeGitHub', (
     await github.start();
     const { publicKey } = appKeyPair();
     github.addApp({ id: 1, slug: 'fixture', publicKey });
-    github.install({ appId: 1, id: 11, account: 'acme' });
+    github.install({ appId: 1, id: 11, account: 'org-a' });
     github.tokens.set('ghs_test', { installationId: 11 });
-    github.addIssue('acme/repo#1');
-    const get = headers => fetch(`${github.url}/repos/acme/repo/issues/1`, { headers: { authorization: 'Bearer ghs_test', ...headers } });
+    github.addIssue('org-a/repo#1');
+    const get = headers => fetch(`${github.url}/repos/org-a/repo/issues/1`, { headers: { authorization: 'Bearer ghs_test', ...headers } });
     const first = await get();
     const etag = first.headers.get('etag');
     const used = first.headers.get('x-ratelimit-used');

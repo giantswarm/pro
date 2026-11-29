@@ -1,5 +1,5 @@
 /**
- * The organization's GitHub App: its JWT, its installations and their
+ * The workspace GitHub App: its JWT, its installations and their
  * tokens. The private key is read from a file (the Secret's volume) at each
  * mint, so a rotated key needs no restart. Only this module reads it, and no
  * installation token leaves the lanes that use it.
@@ -68,7 +68,7 @@ export class GitHubApp {
         authorization: `Bearer ${await this.jwt()}`,
         accept: 'application/vnd.github+json',
         'x-github-api-version': API_VERSION,
-        'user-agent': 'giantswarm-pro-forge',
+        'user-agent': 'giantswarm-pro',
         ...(body ? { 'content-type': 'application/json' } : {})
       },
       body: body ? JSON.stringify(body) : undefined

@@ -1,6 +1,6 @@
 /**
- * The forge lane: every GitHub request one App installation makes, from pro
- * and from devctl serve, goes through its lane (docs/forge-lane.md).
+ * The GitHub lane: every GitHub request one App installation makes, from pro
+ * and from devctl serve, goes through its lane (docs/github-lane.md).
  *
  * - One request in flight at a time, as GitHub asks of integrations.
  * - Priority classes: the oldest request of the highest class whose budget
@@ -13,7 +13,7 @@
  *   exceed its limit, a lane paused by GitHub's rate limiting, and starting or
  *   metrics reads while the primary budget is low are refused at once,
  *   before any GitHub call.
- * - Writes refused while the forge server's writes are off.
+ * - Writes refused while writes are off in App mode.
  */
 
 import { ResponseCache } from './cache.js';
@@ -115,7 +115,7 @@ export class Lane {
    * @param {string} options.owner - The account the installation is on
    * @param {string} options.apiUrl - GitHub's REST API root, e.g. https://api.github.com
    * @param {() => Promise<string>} options.token - The installation token, minted on demand
-   * @param {() => void} [options.dropToken] - Forget the token after a 401
+   * @param {() => void} [options.dropToken] - Drop the token after a 401
    * @param {number} [options.restPointsPerMinute]
    * @param {number} [options.graphqlPointsPerMinute]
    * @param {boolean} [options.writes] - Whether writes may go through (off by default)
@@ -203,7 +203,7 @@ export class Lane {
       ? isGraphQLMutation(graphQLDocument(body))
       : !['GET', 'HEAD'].includes(method);
     if (isWrite && !this.writes) {
-      throw new LaneRefusal('writes-off', `Writes are off in this forge server: ${kind === 'graphql' ? 'a GraphQL mutation' : `${method} ${path}`} was not sent`, { status: 403 });
+      throw new LaneRefusal('writes-off', `Writes are off in App mode: ${kind === 'graphql' ? 'a GraphQL mutation' : `${method} ${path}`} was not sent`, { status: 403 });
     }
     if (isWrite && readsOnly) {
       throw new LaneRefusal('not-installed', `The App is not installed on the account ${kind === 'graphql' ? 'this mutation' : path} is for: no write goes there through it`, { status: 403 });
@@ -343,7 +343,7 @@ export class Lane {
       accept: 'application/vnd.github+json',
       'x-github-api-version': DEFAULT_API_VERSION,
       ...job.headers,
-      'user-agent': 'giantswarm-pro-forge',
+      'user-agent': 'giantswarm-pro',
       authorization: `Bearer ${await this.token()}`
     };
     if (cached) {
@@ -472,7 +472,7 @@ export class Lane {
     ));
   }
 
-  /** The lane's numbers, as GET /_forge/lane answers them. */
+  /** The lane's numbers, as GET /_lane answers them. */
   state() {
     const now = this.clock.now();
     return {

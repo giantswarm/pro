@@ -17,7 +17,7 @@ delete process.env.GITHUB_API_TOKEN;
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { startHTTPServer } = await import('../mcp/http.js');
-const { Forge } = await import('./forge.js');
+const { AppMode } = await import('./app-mode.js');
 const { dexClientSubject } = await import('./callers.js');
 
 const signer = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -52,7 +52,7 @@ describe('App mode over HTTP', () => {
     github = await new FakeGitHub().start();
     dir = await mkdtemp(join(tmpdir(), 'pro-http-app-'));
     const { publicKey, privateKey } = appKeyPair();
-    github.addApp({ id: 61, slug: 'acme-forge', publicKey });
+    github.addApp({ id: 61, slug: 'org-a-app', publicKey });
     github.install({ appId: 61, id: 6101, account: 'giantswarm' });
     const board = github.addBoard({ owner: 'giantswarm', number: 273, nodeId: 'PVT_kwDOAHNM9M4ABvWx', fields: [{ id: 1, name: 'Title', data_type: 'title' }] });
     github.addIssue('giantswarm/roadmap#1');
@@ -60,11 +60,11 @@ describe('App mode over HTTP', () => {
     const keyFile = join(dir, 'app.pem');
     await writeFile(keyFile, privateKey, { mode: 0o600 });
 
-    const forge = new Forge({ appId: 61, privateKeyFile: keyFile, homeOwner: 'giantswarm', organization: 'acme', apiUrl: github.url });
+    const appMode = new AppMode({ appId: 61, privateKeyFile: keyFile, homeOwner: 'giantswarm', organization: 'org-a', apiUrl: github.url });
     pro = await startHTTPServer({
       port: 0,
-      forge,
-      callers: { issuer: issuerUrl, audience: 'forge-pro', organization: 'acme', clients: ['acme-principal'] }
+      appMode,
+      callers: { issuer: issuerUrl, audience: 'pro', organization: 'org-a', clients: ['org-a-principal'] }
     });
     proUrl = new URL(`http://127.0.0.1:${pro.address().port}/mcp`);
   });
@@ -85,19 +85,19 @@ describe('App mode over HTTP', () => {
 
   const exp = () => Math.floor(Date.now() / 1000) + 300;
 
-  it('refuses, before any GitHub request, a call whose verified organization is not the App\'s', async () => {
-    const own = client => ({ iss: issuerUrl, aud: ['forge-pro', client], azp: client, sub: dexClientSubject(client), exp: exp() });
+  it('refuses, before any GitHub request, a call outside the configured organization', async () => {
+    const own = client => ({ iss: issuerUrl, aud: ['pro', client], azp: client, sub: dexClientSubject(client), exp: exp() });
     await assert.rejects(connect(null), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token(own('globex-principal'))), /401|Unauthorized|invalid_token/i, 'another organization\'s principal');
-    await assert.rejects(connect(token({ ...own('acme-principal'), sub: 'a-person' })), /401|Unauthorized|invalid_token/i, 'a person through the client');
-    await assert.rejects(connect(token({ ...own('acme-principal'), aud: ['forge-devctl', 'acme-principal'] })), /401|Unauthorized|invalid_token/i, 'another server\'s audience');
-    await assert.rejects(connect(token({ ...own('acme-principal'), exp: 1000 })), /401|Unauthorized|invalid_token/i);
-    await assert.rejects(connect(token({ ...own('acme-principal'), iss: 'http://elsewhere' })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token(own('org-b-principal'))), /401|Unauthorized|invalid_token/i, 'another organization\'s principal');
+    await assert.rejects(connect(token({ ...own('org-a-principal'), sub: 'a-person' })), /401|Unauthorized|invalid_token/i, 'a person through the client');
+    await assert.rejects(connect(token({ ...own('org-a-principal'), aud: ['devctl', 'org-a-principal'] })), /401|Unauthorized|invalid_token/i, 'another server\'s audience');
+    await assert.rejects(connect(token({ ...own('org-a-principal'), exp: 1000 })), /401|Unauthorized|invalid_token/i);
+    await assert.rejects(connect(token({ ...own('org-a-principal'), iss: 'http://elsewhere' })), /401|Unauthorized|invalid_token/i);
     assert.strictEqual(github.requests.length, 0);
   });
 
-  it('serves its own organization as the App, never sending the caller\'s token to GitHub', async () => {
-    const bearer = token({ iss: issuerUrl, aud: ['forge-pro', 'acme-principal'], azp: 'acme-principal', sub: dexClientSubject('acme-principal'), exp: exp() });
+  it('serves the configured organization as the workspace App, never sending the caller\'s token to GitHub', async () => {
+    const bearer = token({ iss: issuerUrl, aud: ['pro', 'org-a-principal'], azp: 'org-a-principal', sub: dexClientSubject('org-a-principal'), exp: exp() });
     const client = await connect(bearer);
     const result = await client.callTool({ name: 'list_issues', arguments: {} });
     assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);

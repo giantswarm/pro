@@ -3,7 +3,7 @@
  *
  * A claim is a marker comment that a GitHub App writes on the issue:
  *
- *   <!-- forge-claim {"installation":12345678,"organization":"acme","runner":"r1","host":"h1","key":"…"} -->
+ *   <!-- pro-claim {"installation":12345678,"organization":"org-a","runner":"r1","host":"h1","key":"…"} -->
  *
  * The comment may hold text for people around the marker. Only a comment an
  * App wrote counts: a person's comment that copies a marker is ignored.
@@ -12,7 +12,7 @@
  * this module reads them.
  */
 
-const MARKER = /<!--\s*forge-claim\s+(\{[\s\S]*?\})\s*-->/;
+const MARKER = /<!--\s*pro-claim\s+(\{[\s\S]*?\})\s*-->/;
 
 /**
  * The marker of one comment, or null when the comment holds none or no App
@@ -40,9 +40,9 @@ export function parseClaimMarker(comment) {
 /**
  * The winning claim among an issue's comments.
  * @param {Object[]} comments - The issue's REST comments, any order
- * @param {{id: number, bot: string}} app - This organization's App
- * @returns {Object|null} null, or the claim: `ours` is true when this
- *   organization's App wrote it
+ * @param {{id: number, bot: string}} app - The workspace App
+ * @returns {Object|null} null, or the claim: `ours` is true when the
+ *   workspace App wrote it
  */
 export function claimOf(comments, app) {
   const claims = comments

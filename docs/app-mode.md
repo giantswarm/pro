@@ -1,17 +1,13 @@
 # App mode
 
-In App mode, pro acts on GitHub as one organization's own GitHub App, never
-as a person. Unattended runs use it. A run has no person behind it, so it
-reads the board and its issues as the organization's App, within that App
-installation's API budget. No other organization and no person shares that
-budget.
+In App mode, unattended runs read boards and issues as the installation's
+workspace GitHub App. Calls that use the same GitHub App installation share
+its API budget.
 
-One pro serves one organization. It runs in that organization's own forge
-namespace, `forge-<org>`, never in the organization's namespace, whose Helm
-ServiceAccount reads every Secret there. It holds only that organization's
-App key. `devctl serve` runs next to it in
-the same pod and sends its GitHub requests through pro's lanes.
-[forge-lane.md](forge-lane.md) is the contract between the two.
+pro runs once per platform installation in its own namespace. Its copy of
+the workspace App key lives only in a Secret there. Only pro mounts it.
+`devctl serve` runs in the same pod and sends its GitHub requests through
+pro's lanes. [GitHub lane](github-lane.md) describes their shared API.
 
 ## Configuration
 
@@ -22,18 +18,18 @@ is set too, so no person's token is ever within reach.
 | Variable | Required | Meaning |
 |---|---|---|
 | `PRO_APP_ID` | yes | The App's ID or client ID |
-| `PRO_APP_PRIVATE_KEY_FILE` | yes | The App's private key, a PEM file mounted from the organization's Secret. It is read again at each token mint, so a rotated key needs no restart. |
+| `PRO_APP_PRIVATE_KEY_FILE` | yes | The App's private key, a PEM file mounted from the Secret in pro's namespace. It is read again at each token mint, so a rotated key needs no restart. |
 | `PRO_APP_OWNER` | yes | The home account: the organization or user the App and the boards live on |
-| `PRO_APP_ORGANIZATION` | yes | The organization the App belongs to: the only one whose calls it serves |
+| `PRO_APP_ORGANIZATION` | yes | The organization identified by the configured principal clients |
 | `PRO_APP_CALLER_ISSUER` | over HTTP | The installation's Dex, which issues the callers' tokens ([Callers](#callers)) |
-| `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client, `forge-pro` |
-| `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `acme-principal`: they map a token to `PRO_APP_ORGANIZATION` |
+| `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client (chart default `pro`) |
+| `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `org-a-principal`: they map a token to `PRO_APP_ORGANIZATION` |
 | `GITHUB_API_URL` | no | GitHub's REST API root, default `https://api.github.com` |
-| `PRO_FORGE_REST_POINTS_PER_MINUTE` | no | The REST pace, default 600, at most 900 |
-| `PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE` | no | The GraphQL pace, default 1,000, at most 2,000 |
-| `PRO_FORGE_CACHE_MB` | no | Each lane's conditional cache, default 64 |
-| `PRO_FORGE_LANE_ADDRESS` | no | The loopback lane endpoint for devctl, for example `127.0.0.1:8081` |
-| `PRO_FORGE_WRITES` | no | `true` lets writes through. Unset, every write is refused. |
+| `PRO_REST_POINTS_PER_MINUTE` | no | The REST pace, default 600, at most 900 |
+| `PRO_GRAPHQL_POINTS_PER_MINUTE` | no | The GraphQL pace, default 1,000, at most 2,000 |
+| `PRO_CACHE_MB` | no | Each lane's conditional cache, default 64 |
+| `PRO_LANE_ADDRESS` | no | The loopback lane endpoint for devctl, for example `127.0.0.1:8081` |
+| `PRO_WRITES` | no | `true` lets writes through. Unset, every write is refused. |
 
 In the chart, `app.enabled: true` sets these from `app.*` and runs one
 replica with strategy `Recreate`. It mounts the key Secret into pro's
@@ -61,9 +57,9 @@ owner.
 
 **Where the token comes from.** The organization's principal is a Dex client
 acting as itself. muster obtains its token with client_credentials and
-`scope=openid audience:server:client_id:forge-pro`. It sends that token as
+`scope=openid audience:server:client_id:pro`. It sends that token as
 `Authorization: Bearer` on every request to an MCPServer with
-`spec.auth.principalAudience: forge-pro`, and renews it before expiry. That
+`spec.auth.principalAudience: pro`, and renews it before expiry. That
 MCPServer is reached only as its namespace's principal, never by a person.
 pro's Dex client lists the principal clients in `trustedPeers`.
 
@@ -74,7 +70,7 @@ pro's Dex client lists the principal clients in `trustedPeers`.
   ES256 and ES384 are accepted.
 - **`iss`** must be that issuer.
 - **`aud`** must contain `PRO_APP_CALLER_AUDIENCE`, pro's own Dex client
-  `forge-pro`. A token for `forge-devctl` isn't enough.
+  (default `pro` in the chart). A token for `devctl` isn't enough.
 - **`exp` and `nbf`** must make it current, with 30 seconds of skew.
 - **`azp`** must be one of `PRO_APP_CALLER_CLIENTS`, the organization's
   principal clients. Dex adds no organization claim, so this configured
@@ -84,11 +80,10 @@ pro's Dex client lists the principal clients in `trustedPeers`.
   is the bytes `0x0a, length, client`. So a person who signed in through the
   principal client is refused.
 
-Any other call is answered 401 before any GitHub request: another
-organization's token, a token without the claim, a person's token, a wrong
-audience. So a caller never reaches another organization's App. Every tool
-call and resource read checks the verified organization once more. The
-caller's token is used only for the check and never goes to GitHub.
+pro returns 401 before any GitHub request if a required claim is missing,
+the principal is unknown, a person signed in, or the audience is wrong.
+Every tool call and resource read checks the verified organization again.
+The caller's token stays in pro.
 
 Over stdio there is no caller to check: the local process is trusted.
 
@@ -115,15 +110,15 @@ pro serves every tool in App mode, with the same names and arguments:
 - **Every other read** sends its GraphQL or REST requests through the same
   lanes, as the App. GraphQL requests go to the home installation's lane.
 - **The writes** stay listed with their write annotations, so muster's dry
-  run can hold and record them. While `PRO_FORGE_WRITES` is unset they
+  run can hold and record them. While `PRO_WRITES` is unset they
   refuse to run, before any GitHub call. The lane refuses writes too
-  ([forge-lane.md](forge-lane.md#while-writes-are-off)).
+  ([github-lane.md](github-lane.md#while-writes-are-off)).
 
 A read answers `structuredContent` (the same JSON as its text) and `_meta`:
 
 - `nextPollMs`: when to poll this read again. muster's triggers and
   observations pace by it.
-- `forge`: `{rest, graphql}`, the points this call cost.
+- `github`: `{rest, graphql}`, the points this call cost.
 
 A call names its priority class in `_meta["giantswarm.io/priority"]`:
 `merge`, `write`, `continuing` (the default for reads), `starting` or
@@ -156,7 +151,7 @@ read), `truncated` and `nextCursor`.
 |---|---|
 | `issue`, `itemId`, `board`, `number`, `title`, `body`, `url`, `repo`, `author` | |
 | `state`, `closed`, `closedAt` | |
-| `closedByApp` | Closed by this organization's own App: a run's doing, not a person's |
+| `closedByApp` | Closed by the workspace App: a run's doing, not a person's |
 | `status`, `priority`, `fields` | From its item on `board`; `''`, the unset priority and `{}` when it isn't on the board |
 | `assignee`, `assignees`, `labels` | |
 | `createdAt`, `updatedAt` | `updatedAt` as in `list_issues` |
@@ -170,7 +165,7 @@ A claim is a marker comment that a GitHub App writes on the issue. It says
 which installation executes the issue:
 
 ```
-<!-- forge-claim {"installation":12345678,"organization":"acme","runner":"r1","host":"h1","key":"…"} -->
+<!-- pro-claim {"installation":12345678,"organization":"org-a","runner":"r1","host":"h1","key":"…"} -->
 ```
 
 - **Who counts.** Only a comment that an App wrote counts. A person's comment
@@ -178,7 +173,7 @@ which installation executes the issue:
 - **Who wins.** When several claims stand, the lowest comment ID wins.
 - **What a read answers.** `{ours, installation, organization, runner, host,
   by, commentId, commentUrl, createdAt, claims}`:
-  - `ours` is true when this organization's App wrote the winning claim.
+  - `ours` is true when the workspace App wrote the winning claim.
   - `claims` counts the standing claims.
 - **Writing claims.** `claim_issue` and `unclaim_issue` write and withdraw
   claims. They come in a later change.
@@ -196,9 +191,9 @@ set and `PRO_APP_OWNER` set to the user:
 
 ```bash
 node --input-type=module -e '
-import { Forge, forgeConfigFromEnv } from "./src/lib/forge/forge.js";
-const forge = new Forge(forgeConfigFromEnv(process.env));
-const r = await forge.credential().send({ url: `${forge.apiUrl}/users/${forge.homeOwner}/projectsV2?per_page=1` });
+import { AppMode, appModeConfigFromEnv } from "./src/lib/github-app/app-mode.js";
+const appMode = new AppMode(appModeConfigFromEnv(process.env));
+const r = await appMode.credential().send({ url: `${appMode.apiUrl}/users/${appMode.homeOwner}/projectsV2?per_page=1` });
 console.log(r.status, r.body.toString().slice(0, 300));'
 ```
 

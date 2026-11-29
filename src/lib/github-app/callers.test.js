@@ -34,36 +34,36 @@ describe('the caller check', () => {
 
   it('encodes Dex\'s subject of a client acting as itself', () => {
     // 0x0a, the length, then the client ID: protobuf IDTokenSubject{user_id}.
-    assert.strictEqual(dexClientSubject('acme-principal'), Buffer.from([0x0a, 'acme-principal'.length, ...Buffer.from('acme-principal')]).toString('base64url'));
+    assert.strictEqual(dexClientSubject('org-a-principal'), Buffer.from([0x0a, 'org-a-principal'.length, ...Buffer.from('org-a-principal')]).toString('base64url'));
     const long = 'c'.repeat(200);
     assert.deepStrictEqual([...Buffer.from(dexClientSubject(long), 'base64url').subarray(0, 3)], [0x0a, 0xc8, 0x01]);
   });
 
   describe('with the organization\'s principal clients', () => {
-    const config = () => ({ issuer: issuerUrl, audience: 'pro-client', organization: 'acme', clients: ['acme-principal'] });
-    const own = () => ({ iss: issuerUrl, aud: ['pro-client', 'acme-principal'], azp: 'acme-principal', sub: dexClientSubject('acme-principal'), exp: exp() });
+    const config = () => ({ issuer: issuerUrl, audience: 'pro-client', organization: 'org-a', clients: ['org-a-principal'] });
+    const own = () => ({ iss: issuerUrl, aud: ['pro-client', 'org-a-principal'], azp: 'org-a-principal', sub: dexClientSubject('org-a-principal'), exp: exp() });
 
     it('accepts the principal client\'s own token for pro\'s audience', async () => {
       const info = await createCallerVerifier(config()).verifyAccessToken(token(own()));
-      assert.strictEqual(info.extra.organization, 'acme');
-      assert.strictEqual(info.clientId, 'acme-principal');
+      assert.strictEqual(info.extra.organization, 'org-a');
+      assert.strictEqual(info.clientId, 'org-a-principal');
     });
 
     it('refuses a person who signed in through the principal client', async () => {
       const person = { ...own(), sub: Buffer.from([0x0a, 5, ...Buffer.from('alice'), 0x12, 3, ...Buffer.from('ldap')]).toString('base64url') };
-      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(person)), /not acme-principal's own/);
+      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(person)), /not org-a-principal's own/);
     });
 
     it('refuses another organization\'s principal and another audience', async () => {
-      const other = { ...own(), azp: 'globex-principal', aud: ['pro-client', 'globex-principal'], sub: dexClientSubject('globex-principal') };
-      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(other)), /not one of acme's principals/);
-      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token({ ...own(), aud: ['devctl-client', 'acme-principal'] })), /another audience/);
+      const other = { ...own(), azp: 'org-b-principal', aud: ['pro-client', 'org-b-principal'], sub: dexClientSubject('org-b-principal') };
+      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token(other)), /not one of org-a's principals/);
+      await assert.rejects(createCallerVerifier(config()).verifyAccessToken(token({ ...own(), aud: ['devctl-client', 'org-a-principal'] })), /another audience/);
     });
   });
 
   it('reads the principal clients from the environment', () => {
-    const config = callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example/', PRO_APP_CALLER_AUDIENCE: 'pro-client', PRO_APP_CALLER_CLIENTS: 'acme-principal, acme-ci' }, 'acme');
-    assert.deepStrictEqual(config, { issuer: 'https://dex.example', audience: 'pro-client', organization: 'acme', clients: ['acme-principal', 'acme-ci'] });
-    assert.throws(() => callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example', PRO_APP_CALLER_AUDIENCE: 'forge-pro' }, 'acme'), /PRO_APP_CALLER_CLIENTS/);
+    const config = callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example/', PRO_APP_CALLER_AUDIENCE: 'pro-client', PRO_APP_CALLER_CLIENTS: 'org-a-principal, org-a-ci' }, 'org-a');
+    assert.deepStrictEqual(config, { issuer: 'https://dex.example', audience: 'pro-client', organization: 'org-a', clients: ['org-a-principal', 'org-a-ci'] });
+    assert.throws(() => callerConfigFromEnv({ PRO_APP_CALLER_ISSUER: 'https://dex.example', PRO_APP_CALLER_AUDIENCE: 'pro' }, 'org-a'), /PRO_APP_CALLER_CLIENTS/);
   });
 });

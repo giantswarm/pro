@@ -64,12 +64,12 @@ spec:
               value: {{ required "app.organization is required in App mode" .organization | quote }}
             - name: PRO_APP_CALLER_CLIENTS
               value: {{ required "app.callers.clients (the organization's principal clients) is required in App mode" (join "," .callers.clients) | quote }}
-            - name: PRO_FORGE_REST_POINTS_PER_MINUTE
+            - name: PRO_REST_POINTS_PER_MINUTE
               value: {{ .restPointsPerMinute | quote }}
-            - name: PRO_FORGE_GRAPHQL_POINTS_PER_MINUTE
+            - name: PRO_GRAPHQL_POINTS_PER_MINUTE
               value: {{ .graphqlPointsPerMinute | quote }}
             {{- if .laneAddress }}
-            - name: PRO_FORGE_LANE_ADDRESS
+            - name: PRO_LANE_ADDRESS
               value: {{ .laneAddress | quote }}
             {{- end }}
             {{- end }}

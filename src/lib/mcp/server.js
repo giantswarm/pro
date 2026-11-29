@@ -34,7 +34,7 @@ import { logger } from '../logger.js';
 import { serverIcon } from './icon.js';
 import { version } from '../version.js';
 
-/** The request _meta key a caller names its call's priority class with (docs/forge-lane.md). */
+/** The request _meta key a caller names its call's priority class with (docs/github-lane.md). */
 export const PRIORITY_META_KEY = 'giantswarm.io/priority';
 
 /** Canonical JSON: object keys sorted, so equal arguments make one key. */
@@ -51,11 +51,11 @@ const toolsByName = new Map(tools.map(tool => [tool.name, tool]));
 /**
  * Create and configure the MCP server
  * @param {Object} [options]
- * @param {import('../forge/forge.js').Forge} [options.forge] - App mode: act
- *   as the organization's GitHub App through its lanes (docs/app-mode.md)
+ * @param {import('../github-app/app-mode.js').AppMode} [options.appMode] - App mode: act
+ *   as the workspace GitHub App through its lanes (docs/app-mode.md)
  * @returns {Server} - Configured MCP server instance
  */
-export function createMCPServer({ forge } = {}) {
+export function createMCPServer({ appMode } = {}) {
   const server = new Server(
     {
       name: 'giantswarm-pro',
@@ -106,20 +106,20 @@ export function createMCPServer({ forge } = {}) {
 
       const tool = toolsByName.get(name);
       let credential;
-      if (forge) {
+      if (appMode) {
         // The calling organization comes only from the verified token (HTTP);
         // stdio has no caller to check.
         const organization = extra?.authInfo?.extra?.organization;
-        if (extra?.authInfo && organization !== forge.organization) {
-          throw new Error(`This forge server acts only for ${forge.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
+        if (extra?.authInfo && organization !== appMode.organization) {
+          throw new Error(`pro accepts calls only for ${appMode.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
         }
         // With writes off, App mode makes no write: the tool stays listed, with its
         // write annotations, so a dry run can hold and record the call.
-        if (!forge.writes && tool.annotations?.readOnlyHint !== true) {
-          throw new Error(`Writes are off in this forge server (App mode, PRO_FORGE_WRITES unset): ${name} changes GitHub and was not run.`);
+        if (!appMode.writes && tool.annotations?.readOnlyHint !== true) {
+          throw new Error(`Writes are off in App mode (PRO_WRITES unset): ${name} changes GitHub and was not run.`);
         }
-        credential = forge.credential({ priority: request.params._meta?.[PRIORITY_META_KEY] });
-        extra = { ...extra, authInfo: { ...extra?.authInfo, token: credential }, forgeCredential: credential };
+        credential = appMode.credential({ priority: request.params._meta?.[PRIORITY_META_KEY] });
+        extra = { ...extra, authInfo: { ...extra?.authInfo, token: credential }, laneCredential: credential };
       }
 
       const result = await handler(validated.args, extra);
@@ -135,7 +135,7 @@ export function createMCPServer({ forge } = {}) {
         result._meta = {
           ...result._meta,
           ...(nextPollMs !== undefined ? { nextPollMs } : {}),
-          forge: credential.points
+          github: credential.points
         };
       }
 
@@ -176,12 +176,12 @@ export function createMCPServer({ forge } = {}) {
 
     try {
       // App mode: the caller's own token never goes to GitHub, and only the
-      // App's own organization reads through it.
-      if (forge && extra?.authInfo && extra.authInfo.extra?.organization !== forge.organization) {
-        throw new Error(`This forge server acts only for ${forge.organization}.`);
+      // configured organization can read through the workspace App.
+      if (appMode && extra?.authInfo && extra.authInfo.extra?.organization !== appMode.organization) {
+        throw new Error(`pro accepts calls only for ${appMode.organization}.`);
       }
-      const context = forge
-        ? { ...extra, authInfo: { ...extra?.authInfo, token: forge.credential() } }
+      const context = appMode
+        ? { ...extra, authInfo: { ...extra?.authInfo, token: appMode.credential() } }
         : extra;
       return await readResource(uri, context);
     } catch (error) {
@@ -200,8 +200,8 @@ export function createMCPServer({ forge } = {}) {
 /**
  * Start the MCP server with stdio transport
  */
-export async function startMCPServer({ forge } = {}) {
-  const server = createMCPServer({ forge });
+export async function startMCPServer({ appMode } = {}) {
+  const server = createMCPServer({ appMode });
   const transport = new StdioServerTransport();
 
   await server.connect(transport);

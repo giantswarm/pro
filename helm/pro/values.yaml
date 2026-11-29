@@ -84,28 +84,28 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# App mode (docs/app-mode.md): act as one organization's own GitHub App,
-# never as a person. The pod then runs one replica with strategy Recreate, so
-# exactly one process owns each installation's lane (docs/forge-lane.md); a
-# GITHUB_API_TOKEN entry in `env` is left out, as App mode refuses it.
+# In App mode, deploy pro once per platform installation in its own namespace
+# (docs/app-mode.md). Recreate keeps one process in charge of each GitHub App
+# installation's lane (docs/github-lane.md). App mode omits GITHUB_API_TOKEN.
 app:
   enabled: false
   # The App's ID (or client ID), the account it and the boards live on, and
-  # the organization it belongs to: the only one whose calls it serves.
+  # the organization identified by the configured principal clients.
   id: ""
   owner: ""
   organization: ""
-  # The Secret holding the App's private key, mounted into pro's container only.
+  # pro's copy of the App key lives only in this namespace, mounted only by pro.
   privateKeySecret:
     name: ""
     key: private-key.pem
   # Callers: the own token of one of the organization's principal clients
   # (azp, and sub its Dex subject) from this issuer (the installation's Dex),
-  # for this audience (pro's Dex client, e.g. forge-pro). Any other call is
+  # for this audience (pro's Dex client). Any other call is
   # refused before any GitHub request.
   callers:
     issuer: ""
-    audience: forge-pro
+    # @schema default: pro
+    audience: pro
     # @schema item: string
     clients: []
   # Shares of GitHub's secondary limits (900 REST and 2,000 GraphQL points a minute).

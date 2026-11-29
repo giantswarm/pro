@@ -23,7 +23,7 @@ const FIELDS_TTL_MS = 5 * 60_000;
 const MAX_INDEX_ENTRIES = 20_000;
 
 /** A GitHub answer the read cannot use. */
-export class ForgeReadError extends Error {
+export class GitHubReadError extends Error {
   constructor(what, response) {
     let message = '';
     try {
@@ -70,7 +70,7 @@ async function getJSON(credential, path, what, { allow404 = false } = {}) {
   const url = /^https?:/.test(path) ? path : `${credential.baseUrl}${path}`;
   const response = await credential.send({ url });
   if (allow404 && response.status === 404) return null;
-  if (response.status !== 200) throw new ForgeReadError(what, response);
+  if (response.status !== 200) throw new GitHubReadError(what, response);
   return { data: JSON.parse(response.body.toString('utf8')), headers: response.headers };
 }
 
@@ -95,17 +95,17 @@ async function getPages(credential, path, what) {
 
 /** The REST path of a board: under /orgs or /users, by its owner's account type. */
 async function boardPath(credential, board) {
-  const forge = credential.forge;
-  forge.accountTypes ??= new Map();
-  let type = forge.accountTypes.get(board.owner);
+  const appMode = credential.appMode;
+  appMode.accountTypes ??= new Map();
+  let type = appMode.accountTypes.get(board.owner);
   if (!type) {
-    const { lane, installed } = await forge.laneFor(board.owner);
+    const { lane, installed } = await appMode.laneFor(board.owner);
     type = installed ? lane.accountType : null;
     if (!type) {
       const user = await getJSON(credential, `/users/${encodeURIComponent(board.owner)}`, `Reading the account ${board.owner}`);
       type = user.data.type;
     }
-    forge.accountTypes.set(board.owner, type);
+    appMode.accountTypes.set(board.owner, type);
   }
   const scope = type === 'User' ? 'users' : 'orgs';
   return `/${scope}/${encodeURIComponent(board.owner)}/projectsV2/${board.number}`;
@@ -113,13 +113,13 @@ async function boardPath(credential, board) {
 
 /** A board's fields, in REST shape, read conditionally at most every FIELDS_TTL_MS. */
 async function boardFields(credential, boardKey, base) {
-  const forge = credential.forge;
-  forge.fieldsCache ??= new Map();
-  const now = forge.config.clock?.now() ?? Date.now();
-  const cached = forge.fieldsCache.get(boardKey);
+  const appMode = credential.appMode;
+  appMode.fieldsCache ??= new Map();
+  const now = appMode.config.clock?.now() ?? Date.now();
+  const cached = appMode.fieldsCache.get(boardKey);
   if (cached && now - cached.at < FIELDS_TTL_MS) return cached.fields;
   const fields = await getPages(credential, `${base}/fields?per_page=${PAGE_SIZE}`, `Reading the fields of the ${BOARDS[boardKey].name}`);
-  forge.fieldsCache.set(boardKey, { fields, at: now });
+  appMode.fieldsCache.set(boardKey, { fields, at: now });
   return fields;
 }
 
@@ -236,14 +236,14 @@ function remember(map, key, value) {
  */
 async function claimFor(credential, issue) {
   if (!issue.comments) return null;
-  const forge = credential.forge;
+  const appMode = credential.appMode;
   const key = issue.html_url.toLowerCase();
-  const cached = forge.claimCache.get(key);
+  const cached = appMode.claimCache.get(key);
   if (cached && cached.updatedAt === issue.updated_at && cached.comments === issue.comments) return cached.claim;
   const { repo, number } = issueParts(issue.html_url);
   const comments = await getPages(credential, `/repos/${repo}/issues/${number}/comments?per_page=${PAGE_SIZE}`, `Reading the comments of ${repo}#${number}`);
-  const claim = claimOf(comments, await forge.app.app());
-  remember(forge.claimCache, key, { updatedAt: issue.updated_at, comments: issue.comments, claim });
+  const claim = claimOf(comments, await appMode.app.app());
+  remember(appMode.claimCache, key, { updatedAt: issue.updated_at, comments: issue.comments, claim });
   return claim;
 }
 
@@ -251,7 +251,7 @@ async function claimFor(credential, issue) {
  * list_issues in App mode: the board's filter syntax as the REST Projects
  * API's `q`, every page a conditional request.
  * @param {Object} args - list_issues' validated arguments
- * @param {import('./forge.js').LaneCredential} credential
+ * @param {import('./app-mode.js').LaneCredential} credential
  */
 export async function listIssuesAsApp(args, credential) {
   const boardKey = args.board || DEFAULT_BOARD;
@@ -308,11 +308,11 @@ export async function listIssuesAsApp(args, credential) {
     }
   }
 
-  const forge = credential.forge;
+  const appMode = credential.appMode;
   const issues = await mapLimited(entries, FOLLOW_UP_READS, async ({ item, values }) => {
     const issue = item.content;
     const { repo, number } = issueParts(issue.html_url);
-    remember(forge.itemIndex, `${boardKey} ${issue.html_url.toLowerCase()}`, { id: item.id, nodeId: item.node_id });
+    remember(appMode.itemIndex, `${boardKey} ${issue.html_url.toLowerCase()}`, { id: item.id, nodeId: item.node_id });
     const entry = {
       issue: issue.html_url,
       id: item.node_id,
@@ -365,7 +365,7 @@ async function issueUrlOfItem(credential, itemId) {
 
 /** The board item of an issue, read conditionally once its number is known. */
 async function boardItemOf(credential, boardKey, base, fields, issueUrl) {
-  const forge = credential.forge;
+  const appMode = credential.appMode;
   const key = `${boardKey} ${issueUrl.toLowerCase()}`;
   const ids = fieldIds(fields);
   const read = async known => {
@@ -373,18 +373,18 @@ async function boardItemOf(credential, boardKey, base, fields, issueUrl) {
     return found?.data ?? null;
   };
 
-  const known = forge.itemIndex.get(key);
+  const known = appMode.itemIndex.get(key);
   if (known) {
     const item = await read(known);
     if (item) return item;
-    forge.itemIndex.delete(key);
+    appMode.itemIndex.delete(key);
   }
   // Once per issue: its item number, from the issue's own project items.
   const result = await graphQLWithAuth(ISSUE_BOARD_ITEMS_QUERY, { issueUrl }, credential);
   const node = result?.resource?.projectItems?.nodes?.find(item => item?.project?.id === BOARDS[boardKey].id);
   if (!node?.fullDatabaseId) return null;
   const found = { id: node.fullDatabaseId, nodeId: node.id };
-  remember(forge.itemIndex, key, found);
+  remember(appMode.itemIndex, key, found);
   return read(found);
 }
 
@@ -414,7 +414,7 @@ async function openBlockersOf(credential, issue, repo, number) {
  * get_issue_details in App mode, by issueUrl (or itemId): the issue, its
  * board item, parent, open blockers and claim, each a conditional read.
  * @param {Object} args - get_issue_details' validated arguments
- * @param {import('./forge.js').LaneCredential} credential
+ * @param {import('./app-mode.js').LaneCredential} credential
  */
 export async function getIssueDetailsAsApp(args, credential) {
   const boardKey = args.board || DEFAULT_BOARD;
@@ -432,7 +432,7 @@ export async function getIssueDetailsAsApp(args, credential) {
 
   const base = await boardPath(credential, board);
   const fields = await boardFields(credential, boardKey, base);
-  const app = await credential.forge.app.app();
+  const app = await credential.appMode.app.app();
   const [item, parent, openBlockedBy, claim] = await Promise.all([
     boardItemOf(credential, boardKey, base, fields, issue.html_url),
     parentOf(credential, issue, repo, number),
@@ -454,7 +454,7 @@ export async function getIssueDetailsAsApp(args, credential) {
     state: String(issue.state || '').toUpperCase(),
     closed: issue.state === 'closed',
     closedAt: issue.closed_at ?? null,
-    // Closed by this organization's own App: a run's doing, not a person's.
+    // Closed by the workspace App: a run's doing, not a person's.
     closedByApp: issue.state === 'closed' && issue.closed_by?.login === app.bot,
     assignee: firstAssignee(issue),
     assignees: (issue.assignees || []).map(user => user.login).filter(Boolean),

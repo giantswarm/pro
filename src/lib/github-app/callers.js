@@ -1,6 +1,6 @@
 /**
  * Who may call pro in App mode over HTTP (docs/app-mode.md#callers): only
- * the App's own organization. pro learns the calling organization from one
+ * the configured organization. pro learns the calling organization from one
  * place, a verified token for its own audience: never from an argument, a
  * header or a repository owner. pro verifies the token's signature against
  * the issuer's keys, its issuer, audience and lifetime, and then that the
@@ -50,7 +50,7 @@ export function dexClientSubject(clientId) {
 /**
  * Read the caller check from the environment.
  * @param {Object} env
- * @param {string} organization - The App's organization (PRO_APP_ORGANIZATION)
+ * @param {string} organization - The configured caller organization (PRO_APP_ORGANIZATION)
  * @returns {{issuer: string, audience: string, organization: string, clients: string[]}}
  * @throws {Error} When App mode over HTTP has no caller check configured
  */
@@ -59,7 +59,7 @@ export function callerConfigFromEnv(env, organization) {
   const audience = env.PRO_APP_CALLER_AUDIENCE;
   const clients = (env.PRO_APP_CALLER_CLIENTS || '').split(',').map(client => client.trim()).filter(Boolean);
   if (!issuer || !audience || clients.length === 0 || !organization) {
-    throw new Error('App mode over HTTP needs PRO_APP_CALLER_ISSUER, PRO_APP_CALLER_AUDIENCE (pro\'s own client at the issuer), PRO_APP_CALLER_CLIENTS (the organization\'s principal clients) and PRO_APP_ORGANIZATION: only the App\'s own organization may act as its App');
+    throw new Error('App mode over HTTP needs PRO_APP_CALLER_ISSUER, PRO_APP_CALLER_AUDIENCE (pro\'s own client at the issuer), PRO_APP_CALLER_CLIENTS (the organization\'s principal clients) and PRO_APP_ORGANIZATION: only configured principals may act as the workspace App');
   }
   return { issuer: issuer.replace(/\/+$/, ''), audience, organization, clients };
 }
@@ -123,14 +123,14 @@ export function createCallerVerifier(config, { fetch = globalThis.fetch, now = (
       if (typeof claims.exp !== 'number' || claims.exp < seconds - SKEW_S) throw new InvalidTokenError('The token has expired');
       if (typeof claims.nbf === 'number' && claims.nbf > seconds + SKEW_S) throw new InvalidTokenError('The token is not valid yet');
       // The organization's principal client, acting as itself.
-      // Dex sets azp whenever aud names two clients: the forge server's and
+      // Dex sets azp whenever aud names two clients: pro's and
       // the principal's. It is what maps the token to an organization.
       const client = claims.azp;
       if (!config.clients.includes(client)) {
-        throw new InvalidTokenError(`The token is for client ${client ?? 'unknown'}, not one of ${config.organization}'s principals: it may not act as ${config.organization}'s App`);
+        throw new InvalidTokenError(`The token is for client ${client ?? 'unknown'}, not one of ${config.organization}'s principals: it may not act as the workspace App`);
       }
       if (claims.sub !== dexClientSubject(client)) {
-        throw new InvalidTokenError(`The token is not ${client}'s own: a person signed in through it may not act as ${config.organization}'s App`);
+        throw new InvalidTokenError(`The token is not ${client}'s own: a person signed in through it may not act as the workspace App`);
       }
       const organization = config.organization;
       const clientId = client;

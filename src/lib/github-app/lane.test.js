@@ -20,7 +20,7 @@ function upstream(clock, handler = () => ({ status: 200, body: '[]' })) {
 function lane(clock, fetch, options = {}) {
   return new Lane({
     installationId: 1,
-    owner: 'acme',
+    owner: 'org-a',
     apiUrl: API,
     token: async () => 'ghs_installation',
     restPointsPerMinute: 600,
@@ -45,7 +45,7 @@ describe('Lane', () => {
     const clock = new FakeClock();
     const { fetch, calls } = upstream(clock);
     const l = lane(clock, fetch);
-    const sent = Array.from({ length: 5 }, (_, i) => l.send({ url: `${API}/repos/acme/r/issues/${i}` }));
+    const sent = Array.from({ length: 5 }, (_, i) => l.send({ url: `${API}/repos/org-a/r/issues/${i}` }));
     await clock.advance(1000);
     await Promise.all(sent);
     const gaps = calls.slice(1).map((call, i) => call.at - calls[i].at);
@@ -56,7 +56,7 @@ describe('Lane', () => {
     const clock = new FakeClock();
     const { fetch, calls } = upstream(clock);
     const l = lane(clock, fetch);
-    await l.send({ url: `${API}/repos/acme/r`, headers: { authorization: 'Bearer person', cookie: 'x', accept: 'application/vnd.github.raw' } });
+    await l.send({ url: `${API}/repos/org-a/r`, headers: { authorization: 'Bearer person', cookie: 'x', accept: 'application/vnd.github.raw' } });
     assert.strictEqual(calls[0].init.headers.authorization, 'Bearer ghs_installation');
     assert.strictEqual(calls[0].init.headers.cookie, undefined);
     assert.strictEqual(calls[0].init.headers.accept, 'application/vnd.github.raw');
@@ -66,10 +66,10 @@ describe('Lane', () => {
     const clock = new FakeClock();
     const { fetch, calls } = upstream(clock);
     const l = lane(clock, fetch);
-    assert.strictEqual((await refusal(l.send({ method: 'POST', url: `${API}/repos/acme/r/issues/1/comments`, body: '{}' }))).reason, 'writes-off');
+    assert.strictEqual((await refusal(l.send({ method: 'POST', url: `${API}/repos/org-a/r/issues/1/comments`, body: '{}' }))).reason, 'writes-off');
     assert.strictEqual((await refusal(l.send({ method: 'POST', url: `${API}/graphql`, body: JSON.stringify({ query: 'mutation { closeIssue(input: {}) { clientMutationId } }' }) }))).reason, 'writes-off');
     assert.strictEqual((await refusal(l.send({ method: 'GET', url: `${API}/app/installations` }))).reason, 'forbidden-path');
-    assert.strictEqual((await refusal(l.send({ url: 'https://example.com/repos/acme/r' }))).reason, 'forbidden-path');
+    assert.strictEqual((await refusal(l.send({ url: 'https://example.com/repos/org-a/r' }))).reason, 'forbidden-path');
     assert.strictEqual(calls.length, 0);
 
     await l.send({ method: 'POST', url: `${API}/graphql`, body: JSON.stringify({ query: 'query { viewer { login } } # mutation in a comment' }) });
@@ -99,28 +99,28 @@ describe('Lane', () => {
   it('follows a redirect within the API, and none outside it', async () => {
     const clock = new FakeClock();
     const { fetch, calls } = upstream(clock, url => {
-      if (url.endsWith('/repos/acme/old/issues/1')) return { status: 301, headers: { location: `${API}/repositories/7/issues/1` } };
-      if (url.endsWith('/repos/acme/away/issues/1')) return { status: 302, headers: { location: 'https://example.com/elsewhere' } };
-      if (url.endsWith('/repos/acme/creds/issues/1')) return { status: 302, headers: { location: `${API}/app/installations` } };
+      if (url.endsWith('/repos/org-a/old/issues/1')) return { status: 301, headers: { location: `${API}/repositories/7/issues/1` } };
+      if (url.endsWith('/repos/org-a/away/issues/1')) return { status: 302, headers: { location: 'https://example.com/elsewhere' } };
+      if (url.endsWith('/repos/org-a/creds/issues/1')) return { status: 302, headers: { location: `${API}/app/installations` } };
       return { status: 200, body: '{"moved":true}' };
     });
     const l = lane(clock, fetch);
-    const moved = l.send({ url: `${API}/repos/acme/old/issues/1` });
+    const moved = l.send({ url: `${API}/repos/org-a/old/issues/1` });
     await clock.advance(1000);
     assert.strictEqual((await moved).body.toString(), '{"moved":true}');
     for (const repo of ['away', 'creds']) {
-      const answer = l.send({ url: `${API}/repos/acme/${repo}/issues/1` });
+      const answer = l.send({ url: `${API}/repos/org-a/${repo}/issues/1` });
       await clock.advance(1000);
       assert.strictEqual((await answer).status, 302, repo);
     }
-    assert.deepStrictEqual(calls.map(c => new URL(c.url).pathname), ['/repos/acme/old/issues/1', '/repositories/7/issues/1', '/repos/acme/away/issues/1', '/repos/acme/creds/issues/1']);
+    assert.deepStrictEqual(calls.map(c => new URL(c.url).pathname), ['/repos/org-a/old/issues/1', '/repositories/7/issues/1', '/repos/org-a/away/issues/1', '/repos/org-a/creds/issues/1']);
   });
 
   it('counts each refusal once', async () => {
     const clock = new FakeClock();
     const l = lane(clock, upstream(clock).fetch, { restPointsPerMinute: 60, maxWaitMs: 1500 });
-    const sent = [1, 2].map(n => l.send({ url: `${API}/repos/acme/r/issues/${n}` }));
-    await refusal(l.send({ url: `${API}/repos/acme/r/issues/3` }));
+    const sent = [1, 2].map(n => l.send({ url: `${API}/repos/org-a/r/issues/${n}` }));
+    await refusal(l.send({ url: `${API}/repos/org-a/r/issues/3` }));
     await clock.advance(3000);
     await Promise.all(sent);
     assert.strictEqual(l.state().stats.refused, 1);
@@ -131,10 +131,10 @@ describe('Lane', () => {
     const { fetch, calls } = upstream(clock);
     const l = lane(clock, fetch);
     const sent = [
-      l.send({ url: `${API}/repos/acme/r/issues/1`, priority: 'metrics' }),
-      l.send({ url: `${API}/repos/acme/r/issues/2`, priority: 'starting' }),
-      l.send({ url: `${API}/repos/acme/r/issues/3`, priority: 'continuing' }),
-      l.send({ url: `${API}/repos/acme/r/issues/4`, priority: 'merge' })
+      l.send({ url: `${API}/repos/org-a/r/issues/1`, priority: 'metrics' }),
+      l.send({ url: `${API}/repos/org-a/r/issues/2`, priority: 'starting' }),
+      l.send({ url: `${API}/repos/org-a/r/issues/3`, priority: 'continuing' }),
+      l.send({ url: `${API}/repos/org-a/r/issues/4`, priority: 'merge' })
     ];
     await clock.advance(1000);
     await Promise.all(sent);
@@ -146,8 +146,8 @@ describe('Lane', () => {
     const clock = new FakeClock();
     const { fetch, calls } = upstream(clock);
     const l = lane(clock, fetch, { restPointsPerMinute: 60, maxWaitMs: 2500 });
-    const sent = [1, 2, 3].map(n => l.send({ url: `${API}/repos/acme/r/issues/${n}` }));
-    const refused = await refusal(l.send({ url: `${API}/repos/acme/r/issues/4` }));
+    const sent = [1, 2, 3].map(n => l.send({ url: `${API}/repos/org-a/r/issues/${n}` }));
+    const refused = await refusal(l.send({ url: `${API}/repos/org-a/r/issues/4` }));
     assert.strictEqual(refused.reason, 'saturated');
     assert.ok(refused.retryAfterMs >= 2500, `retryAfterMs ${refused.retryAfterMs}`);
     await clock.advance(5000);
@@ -161,17 +161,17 @@ describe('Lane', () => {
       ? { status: 403, body: '{"message":"You have exceeded a secondary rate limit"}', headers: { 'retry-after': '120' } }
       : { status: 200, body: '{}' });
     const l = lane(clock, fetch);
-    const first = l.send({ url: `${API}/repos/acme/r/issues/1` });
-    const queued = refusal(l.send({ url: `${API}/repos/acme/r/issues/2` }));
+    const first = l.send({ url: `${API}/repos/org-a/r/issues/1` });
+    const queued = refusal(l.send({ url: `${API}/repos/org-a/r/issues/2` }));
     await clock.advance(10);
     assert.strictEqual((await first).status, 403, 'GitHub\'s own answer reaches its caller');
     assert.strictEqual((await queued).reason, 'paused');
-    const later = await refusal(l.send({ url: `${API}/repos/acme/r/issues/3` }));
+    const later = await refusal(l.send({ url: `${API}/repos/org-a/r/issues/3` }));
     assert.strictEqual(later.reason, 'paused');
     assert.ok(later.retryAfterMs > 100_000);
     assert.ok(l.nextPollMs() >= later.retryAfterMs);
     await clock.advance(121_000);
-    await l.send({ url: `${API}/repos/acme/r/issues/4` });
+    await l.send({ url: `${API}/repos/org-a/r/issues/4` });
     assert.strictEqual(calls.length, 2);
   });
 
@@ -183,10 +183,10 @@ describe('Lane', () => {
       headers: { 'x-ratelimit-resource': 'core', 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '400', 'x-ratelimit-reset': reset }
     }));
     const l = lane(clock, fetch);
-    await l.send({ url: `${API}/repos/acme/r/issues/1` });
+    await l.send({ url: `${API}/repos/org-a/r/issues/1` });
     await clock.advance(200);
-    assert.strictEqual((await refusal(l.send({ url: `${API}/repos/acme/r/issues/2`, priority: 'starting' }))).reason, 'reserve');
-    const running = l.send({ url: `${API}/repos/acme/r/issues/3`, priority: 'continuing' });
+    assert.strictEqual((await refusal(l.send({ url: `${API}/repos/org-a/r/issues/2`, priority: 'starting' }))).reason, 'reserve');
+    const running = l.send({ url: `${API}/repos/org-a/r/issues/3`, priority: 'continuing' });
     await clock.advance(200);
     assert.strictEqual((await running).status, 200);
   });
@@ -197,9 +197,9 @@ describe('Lane', () => {
       ? { status: 304, headers: { etag: 'W/"1"' } }
       : { status: 200, body: '{"n":1}', headers: { etag: 'W/"1"', 'content-type': 'application/json' } });
     const l = lane(clock, fetch);
-    const first = await l.send({ url: `${API}/repos/acme/r/issues/1` });
+    const first = await l.send({ url: `${API}/repos/org-a/r/issues/1` });
     await clock.advance(200);
-    const second = await l.send({ url: `${API}/repos/acme/r/issues/1` });
+    const second = await l.send({ url: `${API}/repos/org-a/r/issues/1` });
     assert.strictEqual(first.cache, 'miss');
     assert.strictEqual(second.cache, 'hit');
     assert.strictEqual(second.status, 200);
@@ -207,7 +207,7 @@ describe('Lane', () => {
     assert.strictEqual(calls[1].init.headers['if-none-match'], 'W/"1"');
     // A caller holding the current ETag gets the 304 itself.
     await clock.advance(200);
-    const own = await l.send({ url: `${API}/repos/acme/r/issues/1`, headers: { 'if-none-match': 'W/"1"' } });
+    const own = await l.send({ url: `${API}/repos/org-a/r/issues/1`, headers: { 'if-none-match': 'W/"1"' } });
     assert.strictEqual(own.status, 304);
     assert.strictEqual(l.state().stats.notModified, 2);
   });
@@ -233,7 +233,7 @@ describe('Lane', () => {
         let wait;
         try {
           for (const page of [1, 2]) {
-            await l.send({ url: `${API}/orgs/acme/projectsV2/1/items?page=${page}&key=${key}`, priority: 'starting', onCharge: (kind, cost) => { points += cost; } });
+            await l.send({ url: `${API}/orgs/org-a/projectsV2/1/items?page=${page}&key=${key}`, priority: 'starting', onCharge: (kind, cost) => { points += cost; } });
           }
           wait = l.observe(key, { rest: points });
         } catch (error) {
