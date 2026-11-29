@@ -124,9 +124,9 @@ networkPolicy:
   muster:
     # -- Namespace containing the muster callers; the agent platform installs muster in agent-platform.
     namespace: agent-platform  # @schema required: true ; minLength: 1
-    # -- Pod labels that muster must also match in that namespace.
-    podLabels:  # @schema required: true ; skipProperties: true ; minProperties: 1 ; additionalProperties: {type: string}
-      app.kubernetes.io/name: muster
+    # -- Pod labels that muster must also match in that namespace. Set, they replace the
+    # default `app.kubernetes.io/name: muster` rather than add to it.
+    podLabels: {}  # @schema required: true ; skipProperties: true ; additionalProperties: {type: string}
   # -- Entry in service.extraPorts for devctl MCP. Its TCP targetPort is allowed from muster.
   devctlServicePortName: devctl  # @schema required: true ; minLength: 1
   dns:
@@ -140,7 +140,9 @@ networkPolicy:
     # By default the policy uses the HTTPS host and port from the issuer URL.
     enabled: false
     namespace: agent-platform  # @schema required: true ; minLength: 1
-    podLabels:  # @schema required: true ; skipProperties: true ; minProperties: 1 ; additionalProperties: {type: string}
-      app.kubernetes.io/name: dex
+    # -- Pod labels of the Dex backend. Set, they replace the default
+    # `app.kubernetes.io/name: dex` rather than add to it, for an issuer behind another
+    # in-cluster proxy, such as a gateway.
+    podLabels: {}  # @schema required: true ; skipProperties: true ; additionalProperties: {type: string}
     # -- Dex pod port behind the issuer Service.
     port: 5556  # @schema required: true ; minimum: 1 ; maximum: 65535

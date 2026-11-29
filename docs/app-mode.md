@@ -55,8 +55,8 @@ Existing cluster and namespace policies continue to govern pro's traffic.
 
 The caller must match both `networkPolicy.muster.namespace` (default
 `agent-platform`, where the agent platform installs muster) and
-`networkPolicy.muster.podLabels` (default `app.kubernetes.io/name: muster`).
-Use `networkPolicy.devctlServicePortName` if the devctl Service port has another
+`networkPolicy.muster.podLabels` (default `app.kubernetes.io/name: muster`;
+labels you set replace the default rather than add to it). Use `networkPolicy.devctlServicePortName` if the devctl Service port has another
 name. The policy follows its numeric or named `targetPort`, or its `port` when
 `targetPort` is omitted. If you change pro's listener port, set `HTTP_PORT` in
 `env` to match `service.port`. devctl reaches pro's lane over pod loopback,
@@ -73,8 +73,26 @@ signing keys served on the same host and port. When that hostname resolves to
 an in-cluster Service, Cilium needs a rule for the backend pods. Set
 `networkPolicy.dexEndpoint.enabled: true` and configure its `namespace`
 (default `agent-platform`, as muster's),
-`podLabels` and pod `port`. This replaces the issuer FQDN rule. GitHub
-continues to use an exact `toFQDNs` match.
+`podLabels` (default `app.kubernetes.io/name: dex`) and pod `port`. This
+replaces the issuer FQDN rule. GitHub continues to use an exact `toFQDNs`
+match.
+
+Labels you set in `podLabels` replace the default rather than add to it. That
+matters when the issuer's hostname resolves to an in-cluster gateway or load
+balancer. Cilium translates the address to the proxy pods before it evaluates
+egress, so the rule has to select those pods, which carry no
+`app.kubernetes.io/name: dex`. For example, for an Envoy Gateway named
+`internal`:
+
+```yaml
+networkPolicy:
+  dexEndpoint:
+    enabled: true
+    namespace: envoy-gateway-system
+    podLabels:
+      gateway.envoyproxy.io/owning-gateway-name: internal
+    port: 10443
+```
 
 ## What the App needs
 
@@ -238,8 +256,12 @@ console.log(r.status, r.body.toString().slice(0, 300));'
 ```
 
 A `200` means App mode can serve the person's board. A `403` or `404` means
-it can't. The person's private repos and board then move into a personal
-organization, where the App reads everything.
+it can't.
+
+A personal setup needs no organization either way. Its repositories stay on
+the user account, the App is installed there on named repositories only, and
+the board is those repositories' issue statuses rather than a Projects
+board. Reading issue statuses as a board comes in a later change.
 
 **Answer:** not yet run against GitHub. It needs a test App installed on a
 user account.
