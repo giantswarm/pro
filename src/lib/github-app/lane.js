@@ -194,7 +194,7 @@ export class Lane {
       throw new LaneRefusal('forbidden-path', `${target.origin}${target.pathname} is outside the GitHub API`, { status: 403 });
     }
     const path = `/${target.pathname.slice(this.api.pathname.length)}`;
-    if (FORBIDDEN_PATH.test(path)) {
+    if (FORBIDDEN_PATH.test(path) && !(method === 'GET' && path === '/installation/repositories')) {
       throw new LaneRefusal('forbidden-path', `${path} handles App credentials and never goes through a lane`, { status: 403 });
     }
 

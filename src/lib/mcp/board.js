@@ -5,6 +5,7 @@
  * where the schema resource and a board scan would not do.
  */
 
+import { issueBoardOptions } from '../github-app/issue-board.js';
 import { listFields } from '../fields.js';
 import { graphQLWithAuth, withPartialData } from '../api.js';
 import { resolveBoardId, BOARDS, BOARD_NAMES, BOARD_NAMES_TEXT, DEFAULT_BOARD } from '../project.js';
@@ -59,15 +60,15 @@ export async function handleGetBoardSchema(args, extra) {
   try {
     const token = extractToken(extra);
     const board = (args.board || DEFAULT_BOARD).toLowerCase();
-    const boardId = resolveBoardId(board);
     logger.info('MCP: Describing board schema', { board });
-
-    const fields = await listFields(boardId, token);
+    const fields = BOARDS[board]?.kind === 'issues'
+      ? [{ name: 'Status', type: 'singleSelect', options: await issueBoardOptions(BOARDS[board], token) }]
+      : (await listFields(resolveBoardId(board), token)).map(describeField);
 
     return {
       content: [{
         type: 'text',
-        text: JSON.stringify({ board, fields: fields.map(describeField) })
+        text: JSON.stringify({ board, fields })
       }]
     };
   } catch (error) {
