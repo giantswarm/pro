@@ -18,6 +18,12 @@
  * exist; RFC 9728 protected resource metadata names GitHub as the
  * authorization server.
  *
+ * In App mode (options.appMode, docs/app-mode.md) the server acts as the
+ * workspace GitHub App: every MCP request must carry the own token of one
+ * of the organization's principal clients for pro's audience
+ * (PRO_APP_CALLER_*, PRO_APP_ORGANIZATION), verified against its OIDC issuer
+ * and never used towards GitHub.
+ *
  * When none of the above is set, runs without auth (env var token mode).
  *
  * Each client session gets its own transport and MCP server instance,
@@ -53,6 +59,7 @@ const sessions = {};
  * @param {string} options.endpoint - MCP endpoint path (default: /mcp)
  * @param {number} options.sessionTtlMs - Idle time after which a session is evicted (default: 30 minutes)
  * @param {number} options.sessionSweepIntervalMs - How often idle sessions are swept (default: 5 minutes)
+ * @param {import('../github-app/app-mode.js').AppMode} [options.appMode] - App mode: act as the workspace GitHub App
  * @returns {Promise<import('http').Server>} the listening server
  */
 export async function startHTTPServer(options = {}) {
@@ -60,6 +67,7 @@ export async function startHTTPServer(options = {}) {
   const endpoint = options.endpoint || DEFAULT_ENDPOINT;
   const sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
   const sessionSweepIntervalMs = options.sessionSweepIntervalMs ?? SESSION_SWEEP_INTERVAL_MS;
+  const appMode = options.appMode;
 
   const app = express();
   // Trust exactly 1 proxy hop (Envoy Gateway). express-rate-limit requires
@@ -74,7 +82,14 @@ export async function startHTTPServer(options = {}) {
   const oauthClientSecret = process.env.GITHUB_OAUTH_CLIENT_SECRET;
   let bearerAuthMiddleware = null;
 
-  if (oauthClientId && oauthClientSecret) {
+  if (appMode) {
+    // appModeConfigFromEnv already refused OAuth and a person's token here.
+    const { requireBearerAuth } = await import('@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js');
+    const { callerConfigFromEnv, createCallerVerifier } = await import('../github-app/callers.js');
+    const callers = options.callers ?? callerConfigFromEnv(process.env, appMode.organization);
+    bearerAuthMiddleware = requireBearerAuth({ verifier: createCallerVerifier(callers, options.callerVerifierOptions) });
+    logger.info(`App mode: MCP callers need the own token of one of ${callers.organization}'s principal clients (${callers.clients.join(', ')}) at ${callers.issuer}, for ${callers.audience}`);
+  } else if (oauthClientId && oauthClientSecret) {
     const { mcpAuthRouter, createOAuthMetadata } = await import('@modelcontextprotocol/sdk/server/auth/router.js');
     const { metadataHandler } = await import('@modelcontextprotocol/sdk/server/auth/handlers/metadata.js');
     const { requireBearerAuth } = await import('@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js');
@@ -206,7 +221,7 @@ export async function startHTTPServer(options = {}) {
           }
         };
 
-        const mcpServer = createMCPServer();
+        const mcpServer = createMCPServer({ appMode });
         await mcpServer.connect(transport);
 
         await transport.handleRequest(req, res, req.body);

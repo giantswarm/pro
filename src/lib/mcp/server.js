@@ -34,13 +34,28 @@ import { logger } from '../logger.js';
 import { serverIcon } from './icon.js';
 import { version } from '../version.js';
 
-/**
- * Create and configure the MCP server
- * @returns {Server} - Configured MCP server instance
- */
+/** The request _meta key a caller names its call's priority class with (docs/github-lane.md). */
+export const PRIORITY_META_KEY = 'giantswarm.io/priority';
+
+/** Canonical JSON: object keys sorted, so equal arguments make one key. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 const toolsByName = new Map(tools.map(tool => [tool.name, tool]));
 
-export function createMCPServer() {
+/**
+ * Create and configure the MCP server
+ * @param {Object} [options]
+ * @param {import('../github-app/app-mode.js').AppMode} [options.appMode] - App mode: act
+ *   as the workspace GitHub App through its lanes (docs/app-mode.md)
+ * @returns {Server} - Configured MCP server instance
+ */
+export function createMCPServer({ appMode } = {}) {
   const server = new Server(
     {
       name: 'giantswarm-pro',
@@ -89,11 +104,39 @@ export function createMCPServer() {
         throw new Error(validated.error);
       }
 
+      const tool = toolsByName.get(name);
+      let credential;
+      if (appMode) {
+        // The calling organization comes only from the verified token (HTTP);
+        // stdio has no caller to check.
+        const organization = extra?.authInfo?.extra?.organization;
+        if (extra?.authInfo && organization !== appMode.organization) {
+          throw new Error(`pro accepts calls only for ${appMode.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
+        }
+        // With writes off, App mode makes no write: the tool stays listed, with its
+        // write annotations, so a dry run can hold and record the call.
+        if (!appMode.writes && tool.annotations?.readOnlyHint !== true) {
+          throw new Error(`Writes are off in App mode (PRO_WRITES unset): ${name} changes GitHub and was not run.`);
+        }
+        credential = appMode.credential({ priority: request.params._meta?.[PRIORITY_META_KEY] });
+        extra = { ...extra, authInfo: { ...extra?.authInfo, token: credential }, laneCredential: credential };
+      }
+
       const result = await handler(validated.args, extra);
 
       // If result has an error, throw it
       if (result.error) {
         throw new Error(result.error);
+      }
+
+      if (credential && tool.annotations?.readOnlyHint === true) {
+        // Every read can be polled: its cost paces the next poll.
+        const nextPollMs = credential.observe(`${name} ${canonical(validated.args)}`);
+        result._meta = {
+          ...result._meta,
+          ...(nextPollMs !== undefined ? { nextPollMs } : {}),
+          github: credential.points
+        };
       }
 
       return result;
@@ -132,7 +175,15 @@ export function createMCPServer() {
     logger.info(`MCP: Reading resource: ${uri}`);
 
     try {
-      return await readResource(uri, extra);
+      // App mode: the caller's own token never goes to GitHub, and only the
+      // configured organization can read through the workspace App.
+      if (appMode && extra?.authInfo && extra.authInfo.extra?.organization !== appMode.organization) {
+        throw new Error(`pro accepts calls only for ${appMode.organization}.`);
+      }
+      const context = appMode
+        ? { ...extra, authInfo: { ...extra?.authInfo, token: appMode.credential() } }
+        : extra;
+      return await readResource(uri, context);
     } catch (error) {
       logger.error('MCP: Resource read error', {
         uri,
@@ -149,8 +200,8 @@ export function createMCPServer() {
 /**
  * Start the MCP server with stdio transport
  */
-export async function startMCPServer() {
-  const server = createMCPServer();
+export async function startMCPServer({ appMode } = {}) {
+  const server = createMCPServer({ appMode });
   const transport = new StdioServerTransport();
 
   await server.connect(transport);

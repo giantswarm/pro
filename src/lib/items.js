@@ -431,6 +431,134 @@ function fieldTerm(param, name, value, allFields, issueFilters, owner) {
   return `${queryKey}:${comparisonValue(value)}`;
 }
 
+/**
+ * Whether a list_issues query needs the board's fields: to validate and
+ * resolve field filters, exclusions and empty or non-empty fields.
+ * @param {Object} options - list_issues' filters, as listItems takes them
+ * @returns {boolean}
+ */
+export function needsBoardFields({ filters = {}, exclude = {}, emptyFields = [], nonEmptyFields = [] }) {
+  const set = (map, skipAll) => Object.values(map || {}).some(value =>
+    typeof value === 'string' && value.trim() !== '' && !(skipAll && value.trim().toLowerCase() === 'all'));
+  return set(filters, true) || set(exclude, false) || emptyFields.length > 0 || nonEmptyFields.length > 0;
+}
+
+/**
+ * The GitHub Projects query (the board's filter syntax) for list_issues'
+ * filters: the GraphQL `query` argument of items in person mode, and the
+ * REST Projects API's `q` in App mode.
+ * @param {Object} options - list_issues' filters, as listItems takes them
+ * @param {Object[]} allFields - The board's fields (GraphQL shape: name,
+ *   dataType, __typename, options, configuration); [] when none are needed
+ * @param {string} owner - The board's owner, for short repository names
+ * @returns {{query: string}|{error: string}}
+ */
+export function buildProjectQuery(options, allFields, owner) {
+  const {
+    repository = null, filters = {}, exclude = {},
+    emptyFields = [], nonEmptyFields = [],
+    assignee = null, label = null, state = null, keyword = null,
+    milestone = null, type = null, parentIssue = null,
+    updated = null, created = null, closed = null, reason = null
+  } = options;
+  const queryTerms = [];
+
+  // Issue filters, each in GitHub Projects query syntax. List values are
+  // comma-separated for OR matching; a value with spaces is quoted on its
+  // own, so "bug fix,enhancement" becomes label:"bug fix",enhancement.
+  // Dates (updated, created, closed) are passed through, e.g. ">@today-7d",
+  // "<@today-30d", "@today", ">2025-01-01".
+  const issueFilters = [
+    ['repo', repository],
+    ['assignee', assignee],
+    ['label', label],
+    ['is', state],
+    ['milestone', milestone],
+    ['type', type],
+    ['parent-issue', parentIssue],
+    ['updated', updated],
+    ['created', created],
+    ['closed', closed],
+    ['reason', reason]
+  ];
+  for (const [qualifier, value] of issueFilters) {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (!trimmed) continue;
+    if (qualifier === 'is') {
+      // Issue state filter (is:open, is:closed)
+      const lower = trimmed.toLowerCase();
+      if (lower === 'open' || lower === 'closed') {
+        queryTerms.push(`is:${lower}`);
+      }
+    } else {
+      const term = qualifierTerm(qualifier, trimmed, owner);
+      if (term) queryTerms.push(term);
+    }
+  }
+
+  // Free text keyword search — appended as bare text to the query string.
+  // GitHub Projects matches on word-prefix against titles and text fields.
+  // NOTE: Because the keyword is injected as bare text, values resembling
+  // query operators (e.g. "is:closed") will be interpreted as such by the
+  // GitHub Projects query engine rather than as literal search terms.  This
+  // is acceptable since the MCP tool schema documents keyword as free text
+  // and the calling LLM should use the dedicated parameters for operators.
+  if (keyword) {
+    const trimmed = keyword.trim();
+    if (trimmed) {
+      queryTerms.push(trimmed);
+    }
+  }
+
+  // Generic field filters, and their negation
+  const nonBlank = map => Object.entries(map || {})
+    .filter(([, value]) => typeof value === 'string' && value.trim() !== '')
+    .map(([name, value]) => [name, value.trim()]);
+  const filterEntries = nonBlank(filters).filter(([, value]) => value.toLowerCase() !== 'all');
+  const excludeEntries = nonBlank(exclude);
+
+
+  // Validate emptyFields and nonEmptyFields names against actual board fields
+  const allFieldNames = allFields.map(f => f?.name?.toLowerCase());
+  for (const [param, names] of [['emptyFields', emptyFields], ['nonEmptyFields', nonEmptyFields]]) {
+    for (const fn of names) {
+      if (!allFieldNames.some(n => n === fn.toLowerCase())) {
+        const available = allFields.map(f => f.name);
+        return { error: `${param}: field '${fn}' not found. Available fields: ${available.join(', ')}` };
+      }
+    }
+  }
+
+  try {
+    for (const [fieldName, value] of filterEntries) {
+      const term = fieldTerm('filters', fieldName, value, allFields, false, owner);
+      if (term) queryTerms.push(term);
+    }
+    for (const [fieldName, value] of excludeEntries) {
+      const term = fieldTerm('exclude', fieldName, value, allFields, true, owner);
+      if (term) queryTerms.push(`-${term}`);
+    }
+  } catch (error) {
+    return { error: error.message };
+  }
+
+  // Add server-side no:<field> filters for emptyFields.
+  // GitHub Projects V2 supports "no:<field-key>" to match items where
+  // a field has no value set, which avoids fetching the entire board.
+  // The client-side filter below is kept as a safety net in case the
+  // heuristic in fieldNameToQueryKey doesn't match a particular field.
+  for (const fieldName of emptyFields) {
+    queryTerms.push(`no:${fieldNameToQueryKey(fieldName)}`);
+  }
+
+  // has:<field-key> matches items where the field has a value.
+  for (const fieldName of nonEmptyFields) {
+    queryTerms.push(`has:${fieldNameToQueryKey(fieldName)}`);
+  }
+
+  return { query: queryTerms.join(' ') };
+}
+
 /** Reads by id a full read keeps running at once. */
 const MAX_PARALLEL_READS = 6;
 
@@ -551,111 +679,13 @@ export async function listItems(options) {
       throw new Error('boardId is required');
     }
 
-    // Build server-side filter query
-    const queryTerms = [];
     const owner = resolveBoardOwner(boardId);
-
-    // Issue filters, each in GitHub Projects query syntax. List values are
-    // comma-separated for OR matching; a value with spaces is quoted on its
-    // own, so "bug fix,enhancement" becomes label:"bug fix",enhancement.
-    // Dates (updated, created, closed) are passed through, e.g. ">@today-7d",
-    // "<@today-30d", "@today", ">2025-01-01".
-    const issueFilters = [
-      ['repo', repository],
-      ['assignee', assignee],
-      ['label', label],
-      ['is', state],
-      ['milestone', milestone],
-      ['type', type],
-      ['parent-issue', parentIssue],
-      ['updated', updated],
-      ['created', created],
-      ['closed', closed],
-      ['reason', reason]
-    ];
-    for (const [qualifier, value] of issueFilters) {
-      const trimmed = typeof value === 'string' ? value.trim() : '';
-      if (!trimmed) continue;
-      if (qualifier === 'is') {
-        // Issue state filter (is:open, is:closed)
-        const lower = trimmed.toLowerCase();
-        if (lower === 'open' || lower === 'closed') {
-          queryTerms.push(`is:${lower}`);
-        }
-      } else {
-        const term = qualifierTerm(qualifier, trimmed, owner);
-        if (term) queryTerms.push(term);
-      }
+    const allFields = needsBoardFields(options) ? await listFields(boardId, token) : [];
+    const built = buildProjectQuery(options, allFields, owner);
+    if (built.error) {
+      return { status: 'error', error: built.error };
     }
-
-    // Free text keyword search — appended as bare text to the query string.
-    // GitHub Projects matches on word-prefix against titles and text fields.
-    // NOTE: Because the keyword is injected as bare text, values resembling
-    // query operators (e.g. "is:closed") will be interpreted as such by the
-    // GitHub Projects query engine rather than as literal search terms.  This
-    // is acceptable since the MCP tool schema documents keyword as free text
-    // and the calling LLM should use the dedicated parameters for operators.
-    if (keyword) {
-      const trimmed = keyword.trim();
-      if (trimmed) {
-        queryTerms.push(trimmed);
-      }
-    }
-
-    // Generic field filters, and their negation
-    const nonBlank = map => Object.entries(map || {})
-      .filter(([, value]) => typeof value === 'string' && value.trim() !== '')
-      .map(([name, value]) => [name, value.trim()]);
-    const filterEntries = nonBlank(filters).filter(([, value]) => value.toLowerCase() !== 'all');
-    const excludeEntries = nonBlank(exclude);
-
-    // Fetch board fields once if needed for filter validation or emptyFields validation
-    const needFields = filterEntries.length > 0 || excludeEntries.length > 0 ||
-      emptyFields.length > 0 || nonEmptyFields.length > 0;
-    const allFields = needFields ? await listFields(boardId, token) : [];
-
-    // Validate emptyFields and nonEmptyFields names against actual board fields
-    const allFieldNames = allFields.map(f => f?.name?.toLowerCase());
-    for (const [param, names] of [['emptyFields', emptyFields], ['nonEmptyFields', nonEmptyFields]]) {
-      for (const fn of names) {
-        if (!allFieldNames.some(n => n === fn.toLowerCase())) {
-          const available = allFields.map(f => f.name);
-          return {
-            status: 'error',
-            error: `${param}: field '${fn}' not found. Available fields: ${available.join(', ')}`
-          };
-        }
-      }
-    }
-
-    try {
-      for (const [fieldName, value] of filterEntries) {
-        const term = fieldTerm('filters', fieldName, value, allFields, false, owner);
-        if (term) queryTerms.push(term);
-      }
-      for (const [fieldName, value] of excludeEntries) {
-        const term = fieldTerm('exclude', fieldName, value, allFields, true, owner);
-        if (term) queryTerms.push(`-${term}`);
-      }
-    } catch (error) {
-      return { status: 'error', error: error.message };
-    }
-
-    // Add server-side no:<field> filters for emptyFields.
-    // GitHub Projects V2 supports "no:<field-key>" to match items where
-    // a field has no value set, which avoids fetching the entire board.
-    // The client-side filter below is kept as a safety net in case the
-    // heuristic in fieldNameToQueryKey doesn't match a particular field.
-    for (const fieldName of emptyFields) {
-      queryTerms.push(`no:${fieldNameToQueryKey(fieldName)}`);
-    }
-
-    // has:<field-key> matches items where the field has a value.
-    for (const fieldName of nonEmptyFields) {
-      queryTerms.push(`has:${fieldNameToQueryKey(fieldName)}`);
-    }
-
-    const projectQuery = queryTerms.join(' ');
+    const projectQuery = built.query;
 
     // Generic empty-field filtering (supports single-select, text, date, and iteration fields)
     function hasNonEmptyField(item, fieldName) {

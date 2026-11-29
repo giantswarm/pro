@@ -98,6 +98,14 @@ describe('tools exports', () => {
     }
   });
 
+  it('writes that post an optional comment are not idempotent', () => {
+    // A dry run records idempotentHint with each held write; a repeated
+    // close or reopen with `comment` posts the comment again.
+    for (const name of ['close_issue', 'reopen_issue']) {
+      assert.strictEqual(tools.find((t) => t.name === name).annotations.idempotentHint, false, name);
+    }
+  });
+
   it('writes are destructive unless they only add', () => {
     for (const tool of tools) {
       if (tool.annotations.readOnlyHint) continue;

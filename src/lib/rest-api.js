@@ -12,6 +12,7 @@
 
 import { Octokit } from '@octokit/rest';
 import { logger } from './logger.js';
+import { LaneCredential } from './github-app/app-mode.js';
 
 /**
  * Default Octokit instance (uses GITHUB_API_TOKEN env var).
@@ -28,10 +29,18 @@ export const octokit = envToken
 /**
  * Get an Octokit REST client. When a per-request token is provided, creates
  * a new instance. Otherwise returns the default singleton (env var based).
- * @param {string} [token] - Optional per-request GitHub API token
+ * @param {string|LaneCredential} [token] - Optional per-request GitHub API token, or in App mode the call's lane credential
  * @returns {Octokit} - Authenticated Octokit instance
  */
 export function getOctokit(token) {
+  if (token instanceof LaneCredential) {
+    // App mode: the lane sets the installation token on every request.
+    return new Octokit({
+      baseUrl: token.baseUrl,
+      request: { fetch: token.fetch },
+      headers: { 'X-GitHub-Api-Version': '2026-03-10' }
+    });
+  }
   if (token) {
     return new Octokit({
       auth: token,

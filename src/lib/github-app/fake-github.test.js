@@ -1,0 +1,363 @@
+/**
+ * A fake GitHub for App mode's tests: App JWT endpoints, installation tokens,
+ * the REST Projects API with a small `q` matcher, issues, comments, parents,
+ * dependencies and one GraphQL query. It answers conditional requests like
+ * GitHub: an unchanged answer is a 304 that leaves x-ratelimit-used alone.
+ * Every request is recorded, with the token it carried.
+ *
+ * Named *.test.js so it is never published; its own test below checks the
+ * conditional behaviour the other tests rely on.
+ */
+
+import { createHash, generateKeyPairSync, createVerify } from 'node:crypto';
+import { createServer } from 'node:http';
+import { describe, it, after } from 'node:test';
+import assert from 'node:assert';
+import { fileURLToPath } from 'node:url';
+
+/** A fresh RSA key pair for an App: the private key as PEM, for the key file. */
+export function appKeyPair() {
+  return generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+  });
+}
+
+const etagOf = body => `W/"${createHash('sha1').update(body).digest('hex')}"`;
+
+/** The query key a board field filters by, as GitHub's Projects filter names it. */
+const queryKey = name => name.toLowerCase().replace(/\s+/g, '-');
+
+/** Split a Projects query into terms, keeping quoted values whole. */
+function terms(q) {
+  return (q.match(/-?[\w-]+:(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:,(?:"(?:\\.|[^"\\])*"|[^\s,]+))*|\S+/g) || []);
+}
+
+function values(list) {
+  return (list.match(/"(?:\\.|[^"\\])*"|[^,]+/g) || []).map(v => v.startsWith('"') ? JSON.parse(v) : v);
+}
+
+export class FakeGitHub {
+  constructor() {
+    this.apps = new Map();          // appId -> { publicKey, slug, id }
+    this.installations = new Map(); // account login (lower) -> { id, appId, account, type, permissions }
+    this.tokens = new Map();        // token -> { installationId, permissions }
+    this.budget = new Map();        // installationId -> { core, graphql } used
+    this.boards = new Map();        // `${owner}/${number}` -> board
+    this.issues = new Map();        // 'o/r#n' -> issue
+    this.comments = new Map();      // 'o/r#n' -> [comment]
+    this.blockedBy = new Map();     // 'o/r#n' -> ['o/r#n']
+    this.requests = [];
+    this.nextCommentId = 1000;
+    this.tokenCount = 0;
+    this.clock = () => Date.parse('2026-11-28T09:00:00Z');
+    this.failNext = null;
+  }
+
+  async start() {
+    this.server = createServer((req, res) => this.handle(req, res));
+    await new Promise(resolve => this.server.listen(0, '127.0.0.1', resolve));
+    this.url = `http://127.0.0.1:${this.server.address().port}`;
+    return this;
+  }
+
+  async stop() {
+    await new Promise(resolve => this.server.close(resolve));
+  }
+
+  addApp({ id, slug, publicKey }) {
+    this.apps.set(String(id), { id, slug, publicKey });
+  }
+
+  install({ appId, id, account, type = 'Organization', permissions }) {
+    this.installations.set(`${appId} ${account.toLowerCase()}`, {
+      id, appId: String(appId), account, type,
+      permissions: permissions ?? { issues: 'write', organization_projects: 'read', metadata: 'read', pull_requests: 'write' }
+    });
+  }
+
+  addBoard({ owner, number, nodeId, fields }) {
+    const board = { owner, number, nodeId, fields, items: [] };
+    this.boards.set(`${owner}/${number}`.toLowerCase(), board);
+    return board;
+  }
+
+  addIssue(ref, issue = {}) {
+    const [, owner, repo, number] = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
+    const full = {
+      number: Number(number),
+      title: `Issue ${ref}`,
+      body: '',
+      state: 'open',
+      user: { login: 'someone', type: 'User' },
+      assignees: [],
+      labels: [],
+      created_at: '2026-11-01T00:00:00Z',
+      updated_at: '2026-11-20T00:00:00Z',
+      closed_at: null,
+      closed_by: null,
+      parent_issue_url: null,
+      issue_dependencies_summary: { blocked_by: 0, blocking: 0, total_blocked_by: 0, total_blocking: 0 },
+      ...issue,
+      html_url: `https://github.com/${owner}/${repo}/issues/${number}`,
+      url: `${this.url}/repos/${owner}/${repo}/issues/${number}`
+    };
+    this.issues.set(ref, full);
+    this.comments.set(ref, this.comments.get(ref) ?? []);
+    return full;
+  }
+
+  addItem(board, ref, fieldValues = {}, { id } = {}) {
+    const itemId = id ?? 900 + board.items.length;
+    const item = { id: itemId, node_id: `PVTI_${itemId}`, ref, fieldValues, updated_at: '2026-11-21T00:00:00Z' };
+    board.items.push(item);
+    return item;
+  }
+
+  addComment(ref, { body, user = { login: 'someone', type: 'User' }, appId } = {}) {
+    const comment = {
+      id: this.nextCommentId++,
+      body,
+      user,
+      created_at: '2026-11-22T00:00:00Z',
+      html_url: `https://github.com/${ref.replace('#', '/issues/')}#issuecomment-${this.nextCommentId}`
+    };
+    if (appId !== undefined) comment.performed_via_github_app = { id: appId };
+    this.comments.get(ref).push(comment);
+    const issue = this.issues.get(ref);
+    issue.updated_at = new Date(Date.parse(issue.updated_at) + 60_000).toISOString();
+    return comment;
+  }
+
+  /** Requests of one kind, for assertions. */
+  requestsTo(pattern) {
+    return this.requests.filter(r => pattern.test(`${r.method} ${r.path}`));
+  }
+
+  issueContent(ref) {
+    const issue = this.issues.get(ref);
+    return { ...issue, comments: this.comments.get(ref).length };
+  }
+
+  itemJson(board, item, fieldIds) {
+    const fields = board.fields
+      .filter(field => fieldIds.length === 0 ? field.data_type === 'title' : fieldIds.includes(String(field.id)))
+      .map(field => {
+        const raw = item.fieldValues[field.name];
+        let value = null;
+        if (field.data_type === 'single_select' && raw !== undefined) {
+          const option = field.options.find(o => o.name.raw === raw);
+          value = { id: option.id, name: option.name, color: 'GRAY', description: { raw: '', html: '' } };
+        } else if (raw !== undefined) {
+          value = raw;
+        }
+        return { id: field.id, name: field.name, data_type: field.data_type, value };
+      });
+    return {
+      id: item.id,
+      node_id: item.node_id,
+      content_type: 'Issue',
+      content: this.issueContent(item.ref),
+      created_at: '2026-11-01T00:00:00Z',
+      updated_at: item.updated_at,
+      archived_at: null,
+      fields
+    };
+  }
+
+  matches(board, item, q) {
+    const issue = this.issues.get(item.ref);
+    for (const term of terms(q)) {
+      const negated = term.startsWith('-');
+      const [key, ...rest] = (negated ? term.slice(1) : term).split(':');
+      const list = values(rest.join(':'));
+      let hit;
+      if (key === 'is') hit = list.includes(issue.state);
+      else if (key === 'no') hit = list.every(name => item.fieldValues[board.fields.find(f => queryKey(f.name) === name)?.name] === undefined);
+      else if (key === 'parent-issue') hit = list.some(ref => issue.parent_issue_url === `${this.url}/repos/${ref.replace('#', '/issues/')}`);
+      else {
+        const field = board.fields.find(f => queryKey(f.name) === key);
+        if (!field) return false;
+        hit = list.includes(item.fieldValues[field.name]);
+      }
+      if (hit === negated) return false;
+    }
+    return true;
+  }
+
+  verifyJwt(header) {
+    const jwt = /^Bearer (.+)$/.exec(header || '')?.[1];
+    if (!jwt) return null;
+    const [head, payload, signature] = jwt.split('.');
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    const app = this.apps.get(String(claims.iss));
+    if (!app) return null;
+    const ok = createVerify('RSA-SHA256').update(`${head}.${payload}`).verify(app.publicKey, signature, 'base64url');
+    return ok ? app : null;
+  }
+
+  async handle(req, res) {
+    const url = new URL(req.url, this.url);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? Buffer.concat(chunks).toString() : '';
+    const auth = req.headers.authorization || '';
+    const token = /^Bearer (ghs_\S+)$/.exec(auth)?.[1] ?? null;
+    const record = {
+      method: req.method, path: url.pathname, search: url.search, auth, token,
+      installation: token ? this.tokens.get(token)?.installationId : undefined,
+      ifNoneMatch: req.headers['if-none-match'], body, status: 0
+    };
+    this.requests.push(record);
+    const send = (status, data, headers = {}) => {
+      record.status = status;
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      res.end(data === undefined ? '' : JSON.stringify(data));
+    };
+
+    if (this.failNext) {
+      const fail = this.failNext;
+      this.failNext = null;
+      send(fail.status, { message: fail.message }, fail.headers);
+      return;
+    }
+
+    // --- App endpoints, with the App's JWT ---
+    if (url.pathname.startsWith('/app') || /^\/(orgs|users)\/[^/]+\/installation$/.test(url.pathname)) {
+      const app = this.verifyJwt(auth);
+      if (!app) return send(401, { message: 'A JSON web token could not be decoded' });
+      if (url.pathname === '/app') return send(200, { id: app.id, slug: app.slug });
+      const install = /^\/(orgs|users)\/([^/]+)\/installation$/.exec(url.pathname);
+      if (install) {
+        const found = this.installations.get(`${app.id} ${install[2].toLowerCase()}`);
+        const kind = found?.type === 'User' ? 'users' : 'orgs';
+        if (!found || kind !== install[1]) return send(404, { message: 'Not Found' });
+        return send(200, { id: found.id, account: { login: found.account, type: found.type }, permissions: found.permissions });
+      }
+      const mint = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(url.pathname);
+      if (mint && req.method === 'POST') {
+        const found = [...this.installations.values()].find(i => String(i.id) === mint[1] && i.appId === String(app.id));
+        if (!found) return send(404, { message: 'Not Found' });
+        const requested = body ? JSON.parse(body).permissions : undefined;
+        const value = `ghs_${found.id}_${++this.tokenCount}`;
+        this.tokens.set(value, { installationId: found.id, permissions: requested ?? found.permissions });
+        return send(201, { token: value, expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: requested ?? found.permissions });
+      }
+      return send(404, { message: 'Not Found' });
+    }
+
+    // --- Installation endpoints ---
+    const grant = token ? this.tokens.get(token) : null;
+    if (!grant) return send(401, { message: 'Bad credentials' });
+    const used = this.budget.get(grant.installationId) ?? { core: 0, graphql: 0 };
+    this.budget.set(grant.installationId, used);
+    const resource = url.pathname === '/graphql' ? 'graphql' : 'core';
+    const limitHeaders = () => ({
+      'x-ratelimit-limit': '5000',
+      'x-ratelimit-used': String(used[resource]),
+      'x-ratelimit-remaining': String(5000 - used[resource]),
+      'x-ratelimit-reset': String(Math.floor(this.clock() / 1000) + 3600),
+      'x-ratelimit-resource': resource
+    });
+
+    if (url.pathname === '/graphql') {
+      used.graphql++;
+      const { query, variables } = JSON.parse(body);
+      if (/projectItems/.test(query)) {
+        const ref = variables.issueUrl.replace('https://github.com/', '').replace('/issues/', '#');
+        const nodes = [];
+        for (const board of this.boards.values()) {
+          for (const item of board.items) {
+            if (item.ref === ref) nodes.push({ id: item.node_id, fullDatabaseId: String(item.id), project: { id: board.nodeId } });
+          }
+        }
+        return send(200, { data: { resource: this.issues.has(ref) ? { projectItems: { nodes } } : null } }, limitHeaders());
+      }
+      return send(200, { data: {} }, limitHeaders());
+    }
+
+    if (!['GET', 'HEAD'].includes(req.method)) return send(403, { message: 'Resource not accessible by integration' });
+
+    const answer = data => {
+      const text = JSON.stringify(data.body);
+      const etag = etagOf(text);
+      if (req.headers['if-none-match'] === etag) {
+        record.status = 304;
+        res.writeHead(304, { etag, ...limitHeaders() });
+        res.end();
+        return;
+      }
+      used.core++;
+      record.status = 200;
+      res.writeHead(200, { 'content-type': 'application/json', etag, ...(data.link ? { link: data.link } : {}), ...limitHeaders() });
+      res.end(text);
+    };
+
+    const boardMatch = /^\/(orgs|users)\/([^/]+)\/projectsV2\/(\d+)(\/fields|\/items(?:\/(\d+))?)$/.exec(url.pathname);
+    if (boardMatch) {
+      const board = this.boards.get(`${boardMatch[2]}/${boardMatch[3]}`.toLowerCase());
+      if (!board) return send(404, { message: 'Not Found' });
+      if (boardMatch[4] === '/fields') return answer({ body: board.fields });
+      const fieldIds = (url.searchParams.get('fields') || '').split(',').filter(Boolean);
+      if (boardMatch[5]) {
+        const item = board.items.find(i => String(i.id) === boardMatch[5]);
+        return item ? answer({ body: this.itemJson(board, item, fieldIds) }) : send(404, { message: 'Not Found' });
+      }
+      const q = url.searchParams.get('q') || '';
+      const listed = board.items.filter(item => this.matches(board, item, q));
+      const perPage = Number(url.searchParams.get('per_page') || 30);
+      const start = Number(url.searchParams.get('after') ? Buffer.from(url.searchParams.get('after'), 'base64url').toString() : 0);
+      const page = listed.slice(start, start + perPage).map(item => this.itemJson(board, item, fieldIds));
+      let link;
+      if (start + perPage < listed.length) {
+        const next = new URL(url);
+        next.searchParams.set('after', Buffer.from(String(start + perPage)).toString('base64url'));
+        link = `<${next.href}>; rel="next"`;
+      }
+      return answer({ body: page, link });
+    }
+
+    const issueMatch = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)(\/comments|\/parent|\/dependencies\/blocked_by)?$/.exec(url.pathname);
+    if (issueMatch) {
+      const ref = `${issueMatch[1]}/${issueMatch[2]}#${issueMatch[3]}`;
+      if (!this.issues.has(ref)) return send(404, { message: 'Not Found' });
+      if (!issueMatch[4]) return answer({ body: this.issueContent(ref) });
+      if (issueMatch[4] === '/comments') return answer({ body: this.comments.get(ref) });
+      if (issueMatch[4] === '/parent') {
+        const parentUrl = this.issues.get(ref).parent_issue_url;
+        const parentRef = parentUrl?.replace(`${this.url}/repos/`, '').replace('/issues/', '#');
+        return parentRef ? answer({ body: this.issueContent(parentRef) }) : send(404, { message: 'Not Found' });
+      }
+      return answer({ body: (this.blockedBy.get(ref) ?? []).map(other => this.issueContent(other)) });
+    }
+
+    const pulls = /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(url.pathname);
+    if (pulls) return answer({ body: [{ number: 7, state: 'open' }] });
+    const user = /^\/users\/([^/]+)$/.exec(url.pathname);
+    if (user) return answer({ body: { login: user[1], type: 'User' } });
+    return send(404, { message: 'Not Found' });
+  }
+}
+
+// Only when this file is the one under test, not when another test imports it.
+if (fileURLToPath(import.meta.url) === process.argv[1]) describe('FakeGitHub', () => {
+  const github = new FakeGitHub();
+  after(() => github.stop());
+
+  it('answers an unchanged read with a 304 that spends no primary budget', async () => {
+    await github.start();
+    const { publicKey } = appKeyPair();
+    github.addApp({ id: 1, slug: 'fixture', publicKey });
+    github.install({ appId: 1, id: 11, account: 'org-a' });
+    github.tokens.set('ghs_test', { installationId: 11 });
+    github.addIssue('org-a/repo#1');
+    const get = headers => fetch(`${github.url}/repos/org-a/repo/issues/1`, { headers: { authorization: 'Bearer ghs_test', ...headers } });
+    const first = await get();
+    const etag = first.headers.get('etag');
+    const used = first.headers.get('x-ratelimit-used');
+    const second = await get({ 'if-none-match': etag });
+    assert.strictEqual(second.status, 304);
+    assert.strictEqual(second.headers.get('x-ratelimit-used'), used);
+  });
+});

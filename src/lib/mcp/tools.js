@@ -48,6 +48,7 @@ import {
   DEFAULT_MAX_PER_ISSUE
 } from '../comments.js';
 import { READ_ONLY, additiveWrite, destructiveWrite } from './annotations.js';
+import { listIssuesAsApp, getIssueDetailsAsApp } from '../github-app/reads.js';
 
 /**
  * Extract the GitHub token from MCP request extra context.
@@ -179,6 +180,9 @@ export const listIssuesTool = {
 
 export async function handleListIssues(args, extra) {
   try {
+    if (extra?.laneCredential) {
+      return await listIssuesAsApp(args, extra.laneCredential);
+    }
     const token = extractToken(extra);
     const board = args.board || DEFAULT_BOARD;
     const boardId = resolveBoardId(board);
@@ -257,24 +261,46 @@ export async function handleListIssues(args, extra) {
 export const getIssueDetailsTool = {
   name: 'get_issue_details',
   annotations: READ_ONLY,
-  description: `Get detailed information about a specific issue including repository metadata, title, description, comments, assignees, labels, field values, and its relations: the issues that block it (blockedBy), that it blocks (blocking) and that it relates to (relatesTo), the first ${DETAIL_RELATIONS_PAGE} of each with their state. Relations that cannot be read leave the rest in place and are named in relationsError; a pull request or draft has none.`,
+  description: `Get detailed information about a specific issue, by its board item ID or by the issue's URL (on the board named by \`board\`, default "roadmap"), including repository metadata, title, description, comments, assignees, labels, field values, and its relations: the issues that block it (blockedBy), that it blocks (blocking) and that it relates to (relatesTo), the first ${DETAIL_RELATIONS_PAGE} of each with their state. Relations that cannot be read leave the rest in place and are named in relationsError; a pull request or draft has none. In App mode (docs/app-mode.md) the answer is structured for runs instead: issue, status, priority, assignee, parent, openBlockedBy, claim, closed and closedByApp.`,
   inputSchema: {
     type: 'object',
     properties: {
       itemId: {
         type: 'string',
-        description: 'The ID of the project item to retrieve'
+        description: 'The ID of the project item to retrieve. Give this or issueUrl.'
+      },
+      issueUrl: {
+        type: 'string',
+        description: 'The issue\'s URL, or "owner/repo#number": its item on `board` is read. Give this or itemId.'
+      },
+      board: {
+        type: 'string',
+        enum: BOARD_NAMES,
+        description: 'The board an issueUrl is looked up on. Defaults to "roadmap".'
       }
-    },
-    required: ['itemId']
+    }
   }
 };
 
 export async function handleGetIssueDetails(args, extra) {
   try {
+    if (!args.itemId === !args.issueUrl) {
+      return { error: 'get_issue_details takes either itemId (the board item ID) or issueUrl (the issue\'s URL or owner/repo#number), not both and not neither.' };
+    }
+    logger.info('MCP: Getting issue details', { itemId: args.itemId, issueUrl: args.issueUrl, board: args.board });
+    if (extra?.laneCredential) {
+      return await getIssueDetailsAsApp(args, extra.laneCredential);
+    }
     const token = extractToken(extra);
-    logger.info('MCP: Getting issue details', { itemId: args.itemId });
-    const issue = await getItemByID(args.itemId, token);
+    let itemId = args.itemId;
+    if (!itemId) {
+      const found = await findBoardItemByIssue({ issueUrl: args.issueUrl }, (args.board || DEFAULT_BOARD).toLowerCase(), token);
+      if (!found.item) {
+        return { error: found.reason };
+      }
+      itemId = found.item.id;
+    }
+    const issue = await getItemByID(itemId, token);
 
     return {
       content: [{
@@ -819,7 +845,8 @@ export async function handleArchiveItem(args, extra) {
 
 export const closeIssueTool = {
   name: 'close_issue',
-  annotations: destructiveWrite(),
+  // Not idempotent: a repeated call with `comment` posts the comment again.
+  annotations: destructiveWrite({ idempotent: false }),
   description: 'Close the GitHub issue underlying a single project board item. Board-independent (queries by item ID). Optionally posts a comment before closing. Operates on exactly one item per call -- there is no bulk close. Comments on issues in public repos require confirmPublicSafe=true. This does not change the board\'s Status field -- unless the board has GitHub\'s built-in "item closed -> set Status" workflow enabled, pair this call with update_issue_field if the board Status should reflect the closure.',
   inputSchema: {
     type: 'object',
@@ -903,7 +930,8 @@ export async function handleCloseIssue(args, extra) {
 
 export const reopenIssueTool = {
   name: 'reopen_issue',
-  annotations: destructiveWrite(),
+  // Not idempotent: a repeated call with `comment` posts the comment again.
+  annotations: destructiveWrite({ idempotent: false }),
   description: 'Reopen the GitHub issue underlying a single project board item. Board-independent (queries by item ID). Optionally posts a comment before reopening. Operates on exactly one item per call -- there is no bulk reopen. Comments on issues in public repos require confirmPublicSafe=true. This does not change the board\'s Status field -- unless the board has GitHub\'s built-in "item closed -> set Status" workflow enabled, pair this call with update_issue_field if the board Status should reflect the reopening.',
   inputSchema: {
     type: 'object',

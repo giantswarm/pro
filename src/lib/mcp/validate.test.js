@@ -82,12 +82,11 @@ describe('validateToolArguments', () => {
       'Accepted arguments: itemId (string), issueUrl (string), fieldName (string, required), value (string), clear (boolean), board ("roadmap" | "customer").');
   });
 
-  it('points get_issue_details given an issueUrl to get_item_by_issue', () => {
-    const { error } = validateToolArguments(byName('get_issue_details'), { issueUrl: 'https://github.com/giantswarm/pro/issues/169' });
-    assert.equal(error,
-      'get_issue_details: missing required argument: itemId; unknown argument: issueUrl ' +
-      '(get_issue_details takes the itemId of the board item: get_item_by_issue returns it for an issue URL). ' +
-      'Accepted arguments: itemId (string, required).');
+  it('takes get_issue_details by issueUrl as well as by itemId', () => {
+    assert.deepEqual(validateToolArguments(byName('get_issue_details'), { issueUrl: 'https://github.com/giantswarm/pro/issues/169' }),
+      { args: { issueUrl: 'https://github.com/giantswarm/pro/issues/169' } });
+    assert.deepEqual(validateToolArguments(byName('get_issue_details'), { itemId: 'PVTI_1', board: 'roadmap' }),
+      { args: { itemId: 'PVTI_1', board: 'roadmap' } });
   });
 
   it('names a value outside an enum', () => {
@@ -106,8 +105,8 @@ describe('validateToolArguments', () => {
   });
 
   it('names a null required argument as missing', () => {
-    const { error } = validateToolArguments(byName('get_issue_details'), { itemId: null });
-    assert.match(error, /^get_issue_details: missing required argument: itemId\./);
+    const { error } = validateToolArguments(byName('close_issue'), { itemId: null });
+    assert.match(error, /^close_issue: missing required argument: itemId\./);
   });
 
   it('refuses arguments that are not an object', () => {
@@ -167,11 +166,11 @@ describe('call_tool refuses invalid arguments before the handler runs', () => {
     await client.close();
   });
 
-  it('get_issue_details with issueUrl', async () => {
+  it('get_issue_details with both itemId and issueUrl', async () => {
     const client = await connect();
-    const result = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: 'giantswarm/pro#169' } });
+    const result = await client.callTool({ name: 'get_issue_details', arguments: { itemId: 'PVTI_1', issueUrl: 'giantswarm/pro#169' } });
     assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /^Error: get_issue_details: missing required argument: itemId; unknown argument: issueUrl /);
+    assert.match(result.content[0].text, /^Error: get_issue_details takes either itemId .* not both and not neither\./);
     await client.close();
   });
 

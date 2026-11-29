@@ -1,0 +1,34 @@
+suite: App mode configuration
+templates:
+  - templates/deployment.yaml
+set:
+  app.enabled: true
+  app.id: "12345"
+  app.owner: org-a
+  app.organization: org-a
+  app.privateKeySecret.name: workspace-app-key
+  app.callers.issuer: https://dex.example.org
+  app.callers.clients:
+    - org-a-principal
+tests:
+  - it: passes the default audience and loopback lane address to pro
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PRO_APP_CALLER_AUDIENCE
+            value: pro
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PRO_LANE_ADDRESS
+            value: "127.0.0.1:8081"
+  - it: passes the configured Dex audience to pro
+    set:
+      app.callers.audience: custom-pro
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PRO_APP_CALLER_AUDIENCE
+            value: custom-pro
