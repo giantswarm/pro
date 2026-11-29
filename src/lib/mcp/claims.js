@@ -63,7 +63,9 @@ export async function handleClaimIssue({ issueUrl, runner, host }, extra) {
   const marker = JSON.stringify({ installation: ctx.installation.id, organization: ctx.organization, runner, host }).replaceAll('>', '\\u003e');
   const body = `Claimed by ${ctx.organization}'s workspace.\n\n<!-- pro-claim ${marker} -->`;
   const { data: posted } = await ctx.client.rest.issues.createComment({ ...ctx.issue, body });
-  const comments = await ctx.readComments();
+  // A list read right after the write may not hold the new comment yet; it stands all the same.
+  const reread = await ctx.readComments();
+  const comments = reread.some(comment => comment.id === posted.id) ? reread : [...reread, posted];
   let claim = claimOf(comments, ctx.app);
   if (claim?.commentId !== posted.id) {
     await deleteComment(ctx, posted.id);
@@ -80,6 +82,8 @@ export async function handleUnclaimIssue({ issueUrl }, extra) {
   for (const comment of ours) {
     if (await deleteComment(ctx, comment.id)) removed++;
   }
-  const claim = claimOf(ours.length ? await ctx.readComments() : comments, ctx.app);
-  return answer({ removed, claim });
+  // Read again for claims posted meanwhile; a lagging read may still list the withdrawn ones.
+  const withdrawn = new Set(ours.map(comment => comment.id));
+  const remaining = ours.length ? (await ctx.readComments()).filter(comment => !withdrawn.has(comment.id)) : comments;
+  return answer({ removed, claim: claimOf(remaining, ctx.app) });
 }

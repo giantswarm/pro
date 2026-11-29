@@ -347,6 +347,35 @@ describe('issue claim tools', () => {
     assert.deepStrictEqual(github.requestsTo(/\/issues\//).map(r => r.method), ['GET', 'POST', 'GET', 'DELETE']);
   });
 
+  it('counts its new comment when the read after posting does not list it yet', async t => {
+    const addComment = github.addComment.bind(github);
+    let posted;
+    t.mock.method(github, 'addComment', (ref, comment) => {
+      posted = addComment(ref, comment);
+      const comments = github.comments.get(ref);
+      comments.splice(comments.indexOf(posted), 1);
+      return posted;
+    }, { times: 1 });
+    const result = await call(await connect(claimApp()), 'claim_issue');
+    assert.strictEqual(result.won, true);
+    assert.strictEqual(result.claim.commentId, posted.id);
+    assert.deepStrictEqual(github.requestsTo(/\/issues\//).map(r => r.method), ['GET', 'POST', 'GET']);
+  });
+
+  it('does not report a withdrawn claim that a lagging read still lists', async t => {
+    const stale = github.addComment(issueUrl, ours);
+    // GitHub answers the DELETE, but the next list still holds the comment.
+    const handle = github.handle.bind(github);
+    t.mock.method(github, 'handle', async (req, res) => {
+      const listed = [...github.comments.get(issueUrl)];
+      await handle(req, res);
+      if (req.method === 'DELETE') github.comments.set(issueUrl, listed);
+    });
+    const result = await call(await connect(claimApp()), 'unclaim_issue');
+    assert.deepStrictEqual(result, { removed: 1, claim: null });
+    assert.deepStrictEqual(github.comments.get(issueUrl), [stale]);
+  });
+
   it('withdraws all our markers, including one identified by bot login alone', async () => {
     github.addComment(issueUrl, ours);
     const winner = github.addComment(issueUrl, foreign);
