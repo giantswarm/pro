@@ -82,6 +82,7 @@ continues to use an exact `toFQDNs` match.
 |---|---|
 | Organization projects: read | the board of an organization |
 | Issues: read | issues, their comments (claims), parents and dependencies |
+| Issues: write | posting and withdrawing claims when `PRO_WRITES=true` |
 | Metadata: read | always granted |
 | Pull requests, Checks, Commit statuses, Actions, Contents: read | devctl's PR verdicts, through the lane |
 
@@ -215,8 +216,21 @@ which installation executes the issue:
   by, commentId, commentUrl, createdAt, claims}`:
   - `ours` is true when the workspace App wrote the winning claim.
   - `claims` counts the standing claims.
-- **Writing claims.** `claim_issue` and `unclaim_issue` write and withdraw
-  claims. They come in a later change.
+- **Claim an issue.** `claim_issue` takes a required `issueUrl` (an issue URL
+  or `owner/repo#number`) and optional `runner` and `host` strings. It returns
+  `{won, claim}`, with `won` true when the workspace App owns the winner.
+  If a claim already stands, the tool returns it without posting. Otherwise
+  it posts a marker with the repository owner's installation ID and
+  `PRO_APP_ORGANIZATION`, then reads the comments again. The lowest comment
+  ID wins. A caller whose new comment loses deletes that comment.
+- **Withdraw a claim.** `unclaim_issue` takes the same required `issueUrl`.
+  It deletes every claim comment written by the workspace App and returns
+  `{removed, claim}`. `removed` counts the deletions and `claim` is the
+  remaining winner, or `null`. A repeat can return zero deletions.
+
+Both tools are listed in every mode. Running them requires App mode,
+`PRO_WRITES=true` and an installation on the repository owner. Both return
+the same JSON in the text response and in `structuredContent`.
 
 ## Boards owned by a user account
 

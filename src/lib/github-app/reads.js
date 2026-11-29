@@ -229,6 +229,12 @@ function remember(map, key, value) {
   map.set(key, value);
 }
 
+/** Read all comment pages through the repository owner's lane. */
+export function readIssueComments(credential, { owner, repo, issue_number }) {
+  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments`;
+  return getPages(credential, `${path}?per_page=${PAGE_SIZE}`, `Reading the comments of ${owner}/${repo}#${issue_number}`);
+}
+
 /**
  * The winning claim on an issue, read again only when its updatedAt or its
  * comment count changed since the last read: a claim or its withdrawal adds
@@ -240,8 +246,7 @@ async function claimFor(credential, issue) {
   const key = issue.html_url.toLowerCase();
   const cached = appMode.claimCache.get(key);
   if (cached && cached.updatedAt === issue.updated_at && cached.comments === issue.comments) return cached.claim;
-  const { repo, number } = issueParts(issue.html_url);
-  const comments = await getPages(credential, `/repos/${repo}/issues/${number}/comments?per_page=${PAGE_SIZE}`, `Reading the comments of ${repo}#${number}`);
+  const comments = await readIssueComments(credential, parseIssueRef(issue.html_url));
   const claim = claimOf(comments, await appMode.app.app());
   remember(appMode.claimCache, key, { updatedAt: issue.updated_at, comments: issue.comments, claim });
   return claim;

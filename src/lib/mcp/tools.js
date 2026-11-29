@@ -42,6 +42,7 @@ import { subIssueTools, subIssueToolHandlers } from './sub-issues.js';
 import { timelineTools, timelineToolHandlers } from './timeline.js';
 import { boardTools, boardToolHandlers, findBoardItemByIssue } from './board.js';
 import { relationTools, relationToolHandlers } from './relations.js';
+import { claimIssueTool, unclaimIssueTool, handleClaimIssue, handleUnclaimIssue } from './claims.js';
 import {
   listIssueCommentsForItems,
   MAX_ITEMS_PER_CALL,
@@ -1188,6 +1189,8 @@ export const tools = [
   reopenIssueTool,
   updateIssueLabelsTool,
   listIssueCommentsTool,
+  claimIssueTool,
+  unclaimIssueTool,
   getServerVersionTool,
   ...subIssueTools,
   ...timelineTools,
@@ -1206,6 +1209,8 @@ export const toolHandlers = {
   reopen_issue: handleReopenIssue,
   update_issue_labels: handleUpdateIssueLabels,
   list_issue_comments: handleListIssueComments,
+  claim_issue: handleClaimIssue,
+  unclaim_issue: handleUnclaimIssue,
   get_server_version: handleGetServerVersion,
   ...subIssueToolHandlers,
   ...timelineToolHandlers,

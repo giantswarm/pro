@@ -8,8 +8,8 @@
  * The comment may hold text for people around the marker. Only a comment an
  * App wrote counts: a person's comment that copies a marker is ignored.
  * When several claims stand, the one with the lowest comment ID wins.
- * Writing and withdrawing claims (claim_issue, unclaim_issue) come later;
- * this module reads them.
+ * claim_issue checks the winner again after posting and removes its losing
+ * comment. unclaim_issue withdraws every claim written by the workspace App.
  */
 
 const MARKER = /<!--\s*pro-claim\s+(\{[\s\S]*?\})\s*-->/;

@@ -261,6 +261,138 @@ describe('App mode', () => {
   });
 });
 
+describe('issue claim tools', () => {
+  const issueUrl = 'user-a/repo-a#1';
+  const ours = {
+    body: '<!-- pro-claim {"installation":4102,"organization":"org-a"} -->',
+    user: { login: 'org-a-app[bot]', type: 'Bot' }, appId: 41
+  };
+  const foreign = {
+    body: '<!-- pro-claim {"installation":4202,"organization":"org-b"} -->',
+    user: { login: 'org-b-app[bot]', type: 'Bot' }, appId: 42
+  };
+  const claimApp = options => appModeFor('org-a-app', { homeOwner: 'org-a', writes: true, ...options });
+
+  before(async () => {
+    github = await new FakeGitHub().start();
+    dir = await mkdtemp(join(tmpdir(), 'pro-claims-'));
+    await app(41, 'org-a-app');
+    github.install({ appId: 41, id: 4101, account: 'org-a' });
+    github.install({ appId: 41, id: 4102, account: 'user-a', type: 'User' });
+  });
+  beforeEach(() => {
+    github.requests = [];
+    github.comments.delete(issueUrl);
+    github.addIssue(issueUrl);
+  });
+  after(async () => {
+    await github.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function call(client, name, args = { issueUrl }) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    assert.deepStrictEqual(JSON.parse(result.content[0].text), result.structuredContent);
+    return result.structuredContent;
+  }
+
+  it('posts one marker through the repository installation and returns it again on retry', async () => {
+    github.addComment(issueUrl, { body: ours.body, user: { login: 'user-a', type: 'User' } });
+    const client = await connect(claimApp());
+    const result = await call(client, 'claim_issue', {
+      issueUrl: 'https://github.com/user-a/repo-a/issues/1', runner: 'runner-a', host: 'host-a'
+    });
+    const [post] = github.requestsTo(/^POST .*\/comments$/);
+    assert.strictEqual(post.installation, 4102);
+    const [person, comment] = github.comments.get(issueUrl);
+    assert.match(comment.body, /Claimed by org-a's workspace\./);
+    assert.match(comment.body, /<!-- pro-claim {"installation":4102,"organization":"org-a","runner":"runner-a","host":"host-a"} -->/);
+    assert.deepStrictEqual(result, {
+      won: true,
+      claim: {
+        ours: true, installation: 4102, organization: 'org-a', runner: 'runner-a', host: 'host-a',
+        by: 'org-a-app[bot]', commentId: comment.id, commentUrl: comment.html_url, createdAt: comment.created_at, claims: 1
+      }
+    });
+    assert.deepStrictEqual(await call(client, 'claim_issue'), result);
+    assert.strictEqual(github.requestsTo(/^POST .*\/comments$/).length, 1);
+    assert.deepStrictEqual(await call(client, 'unclaim_issue'), { removed: 1, claim: null });
+    assert.deepStrictEqual(github.comments.get(issueUrl), [person]);
+    assert.deepStrictEqual(await call(client, 'unclaim_issue'), { removed: 0, claim: null });
+  });
+
+  it('leaves an existing foreign winner in place', async () => {
+    const winner = github.addComment(issueUrl, foreign);
+    const result = await call(await connect(claimApp()), 'claim_issue');
+    assert.strictEqual(result.won, false);
+    assert.strictEqual(result.claim.commentId, winner.id);
+    assert.strictEqual(result.claim.ours, false);
+    assert.deepStrictEqual(github.requestsTo(/^(POST|DELETE) \/repos\//), []);
+  });
+
+  it('re-reads after posting and deletes its comment when a lower ID wins', async t => {
+    const earlier = github.nextCommentId++;
+    const addComment = github.addComment.bind(github);
+    t.mock.method(github, 'addComment', (ref, comment) => {
+      const posted = addComment(ref, comment);
+      addComment(ref, { ...foreign, id: earlier });
+      return posted;
+    }, { times: 1 });
+    const result = await call(await connect(claimApp()), 'claim_issue');
+    assert.strictEqual(result.won, false);
+    assert.strictEqual(result.claim.commentId, earlier);
+    assert.strictEqual(result.claim.claims, 1);
+    assert.deepStrictEqual(github.comments.get(issueUrl).map(c => c.id), [earlier]);
+    assert.deepStrictEqual(github.requestsTo(/\/issues\//).map(r => r.method), ['GET', 'POST', 'GET', 'DELETE']);
+  });
+
+  it('withdraws all our markers, including one identified by bot login alone', async () => {
+    github.addComment(issueUrl, ours);
+    const winner = github.addComment(issueUrl, foreign);
+    github.addComment(issueUrl, { ...ours, appId: undefined });
+    const person = github.addComment(issueUrl, { body: ours.body, user: { login: 'user-a', type: 'User' } });
+    const plain = github.addComment(issueUrl, { ...ours, body: 'A regular comment.' });
+    const client = await connect(claimApp());
+    const { removed, claim } = await call(client, 'unclaim_issue');
+    assert.strictEqual(removed, 2);
+    assert.strictEqual(claim.commentId, winner.id);
+    assert.strictEqual(claim.ours, false);
+    assert.strictEqual(claim.claims, 1);
+    assert.deepStrictEqual(github.comments.get(issueUrl), [winner, person, plain]);
+    assert.deepStrictEqual(await call(client, 'unclaim_issue'), { removed: 0, claim });
+    assert.strictEqual(github.requestsTo(/^DELETE /).length, 2);
+  });
+
+  for (const mode of ['writes off', 'person']) {
+    it(`lists both tools in ${mode} mode and refuses both before any GitHub request`, async t => {
+      const client = await connect(mode === 'person' ? undefined : claimApp({ writes: false }));
+      const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected fetch'); });
+      const { tools } = await client.listTools();
+      for (const name of ['claim_issue', 'unclaim_issue']) {
+        const tool = tools.find(t => t.name === name);
+        assert.deepStrictEqual(tool.annotations, { readOnlyHint: false, destructiveHint: name === 'unclaim_issue', idempotentHint: true });
+        assert.deepStrictEqual(tool.inputSchema.required, ['issueUrl']);
+        const result = await client.callTool({ name, arguments: { issueUrl } });
+        assert.strictEqual(result.isError, true);
+        assert.match(result.content[0].text, mode === 'person' ? /claims are written by the workspace GitHub App; App mode only/i : /Writes are off/);
+      }
+      assert.strictEqual(fetch.mock.callCount(), 0);
+      assert.strictEqual(github.requests.length, 0);
+    });
+  }
+
+  it('refuses both tools for an owner without an installation', async () => {
+    const client = await connect(claimApp());
+    for (const name of ['claim_issue', 'unclaim_issue']) {
+      const result = await client.callTool({ name, arguments: { issueUrl: 'org-b/repo-a#1' } });
+      assert.strictEqual(result.isError, true);
+      assert.match(result.content[0].text, /not installed on org-b/);
+    }
+    assert.deepStrictEqual(github.requestsTo(/\/repos\//), []);
+  });
+});
+
 describe('the lane endpoint', () => {
   let server;
   let lane;

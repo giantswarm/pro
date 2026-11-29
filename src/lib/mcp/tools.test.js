@@ -76,7 +76,7 @@ describe('tools exports', () => {
     'get_server_version',
     'list_issue_relations'
   ];
-  const additiveWrites = ['create_issue_in_project', 'add_existing_issue', 'add_sub_issue', 'add_issue_relation'];
+  const additiveWrites = ['create_issue_in_project', 'add_existing_issue', 'add_sub_issue', 'add_issue_relation', 'claim_issue'];
 
   it('every tool declares readOnlyHint, destructiveHint and idempotentHint', () => {
     for (const tool of tools) {

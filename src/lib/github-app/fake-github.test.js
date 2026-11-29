@@ -115,13 +115,13 @@ export class FakeGitHub {
     return item;
   }
 
-  addComment(ref, { body, user = { login: 'someone', type: 'User' }, appId } = {}) {
+  addComment(ref, { body, user = { login: 'someone', type: 'User' }, appId, id = this.nextCommentId++ } = {}) {
     const comment = {
-      id: this.nextCommentId++,
+      id,
       body,
       user,
       created_at: '2026-11-22T00:00:00Z',
-      html_url: `https://github.com/${ref.replace('#', '/issues/')}#issuecomment-${this.nextCommentId}`
+      html_url: `https://github.com/${ref.replace('#', '/issues/')}#issuecomment-${id}`
     };
     if (appId !== undefined) comment.performed_via_github_app = { id: appId };
     this.comments.get(ref).push(comment);
@@ -277,7 +277,33 @@ export class FakeGitHub {
       return send(200, { data: {} }, limitHeaders());
     }
 
-    if (!['GET', 'HEAD'].includes(req.method)) return send(403, { message: 'Resource not accessible by integration' });
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      const denied = () => send(403, { message: 'Resource not accessible by integration' });
+      const installation = [...this.installations.values()].find(i => i.id === grant.installationId);
+      if (grant.permissions?.issues !== 'write' || !installation) return denied();
+      const post = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/.exec(url.pathname);
+      if (req.method === 'POST' && post && installation.account === post[1]) {
+        const ref = `${post[1]}/${post[2]}#${post[3]}`;
+        if (!this.issues.has(ref)) return send(404, { message: 'Not Found' });
+        const app = this.apps.get(installation.appId);
+        const comment = this.addComment(ref, {
+          body: JSON.parse(body).body, appId: app.id, user: { login: `${app.slug}[bot]`, type: 'Bot' }
+        });
+        return send(201, comment, limitHeaders());
+      }
+      const del = /^\/repos\/([^/]+)\/([^/]+)\/issues\/comments\/(\d+)$/.exec(url.pathname);
+      if (req.method === 'DELETE' && del && installation.account === del[1]) {
+        for (const [ref, comments] of this.comments) {
+          if (!ref.startsWith(`${del[1]}/${del[2]}#`)) continue;
+          const index = comments.findIndex(c => c.id === Number(del[3]));
+          if (index < 0) continue;
+          comments.splice(index, 1);
+          return send(204, undefined, limitHeaders());
+        }
+        return send(404, { message: 'Not Found' });
+      }
+      return denied();
+    }
 
     const answer = data => {
       const text = JSON.stringify(data.body);
