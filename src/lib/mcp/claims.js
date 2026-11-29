@@ -1,5 +1,6 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { getOctokit, parseIssueRef } from '../rest-api.js';
-import { claimOf } from '../github-app/claims.js';
+import { claimsOf, winningClaim } from '../github-app/claims.js';
 import { readIssueComments } from '../github-app/reads.js';
 import { additiveWrite, destructiveWrite } from './annotations.js';
 
@@ -30,13 +31,14 @@ export const unclaimIssueTool = {
 async function claimContext(issueUrl, credential) {
   if (!credential) throw new Error('Claims are written by the workspace GitHub App; App mode only.');
   const issue = parseIssueRef(issueUrl);
-  const { app, organization } = credential.appMode;
+  const { app, organization, config } = credential.appMode;
   const installation = await app.installation(issue.owner);
   if (!installation) throw new Error(`The workspace GitHub App is not installed on ${issue.owner}.`);
+  const identity = await app.app();
   return {
-    issue, organization, installation, app: await app.app(),
+    issue, organization, installation,
     client: getOctokit(credential),
-    readComments: () => readIssueComments(credential, issue)
+    readClaims: async () => claimsOf(await readIssueComments(credential, issue), identity, config.claimAppSlugs)
   };
 }
 
@@ -50,40 +52,62 @@ async function deleteComment({ issue: { owner, repo }, client }, id) {
     return true;
   } catch (error) {
     if (error.status === 404) return false; // A concurrent withdrawal already removed it.
-    throw error;
+    throw new Error(`Could not delete claim comment ${id}. Retry the tool. ${error.message}`, { cause: error });
   }
 }
 
-export async function handleClaimIssue({ issueUrl, runner, host }, extra) {
-  const ctx = await claimContext(issueUrl, extra?.laneCredential);
-  const existing = claimOf(await ctx.readComments(), ctx.app);
-  if (existing) return answer({ won: existing.ours, claim: existing });
-
+async function postClaim(ctx, runner, host) {
   // Escape '>' in JSON so a runner or host containing '-->' stays inside the marker.
   const marker = JSON.stringify({ installation: ctx.installation.id, organization: ctx.organization, runner, host }).replaceAll('>', '\\u003e');
   const body = `Claimed by ${ctx.organization}'s workspace.\n\n<!-- pro-claim ${marker} -->`;
   const { data: posted } = await ctx.client.rest.issues.createComment({ ...ctx.issue, body });
-  // A list read right after the write may not hold the new comment yet; it stands all the same.
-  const reread = await ctx.readComments();
-  const comments = reread.some(comment => comment.id === posted.id) ? reread : [...reread, posted];
-  let claim = claimOf(comments, ctx.app);
-  if (claim?.commentId !== posted.id) {
-    await deleteComment(ctx, posted.id);
-    claim = claimOf(comments.filter(comment => comment.id !== posted.id), ctx.app);
+  return posted.id;
+}
+
+async function confirmClaim(ctx, postedId, signal) {
+  try {
+    for (const delay of [0, 100, 250]) {
+      if (delay) await sleep(delay, undefined, { signal });
+      const claims = await ctx.readClaims();
+      if (claims.some(claim => claim.commentId === postedId && claim.ours)) return claims;
+    }
+  } catch (error) {
+    throw new Error(`Could not confirm claim comment ${postedId}. Retry claim_issue. ${error.message}`, { cause: error });
   }
-  return answer({ won: claim?.ours ?? false, claim });
+  throw new Error(`Claim comment ${postedId} is not visible yet. Retry claim_issue.`);
+}
+
+export async function handleClaimIssue({ issueUrl, runner, host }, extra) {
+  const ctx = await claimContext(issueUrl, extra?.laneCredential);
+  let claims = await ctx.readClaims();
+  let postedId;
+  if (!claims.length) {
+    postedId = await postClaim(ctx, runner, host);
+    claims = await confirmClaim(ctx, postedId, extra?.signal);
+  }
+
+  const winner = winningClaim(claims);
+  for (const claim of claims.slice(1)) {
+    // An earlier claim from this App wins too. Only withdraw this call's redundant post.
+    const withdraw = winner.ours ? claim.commentId === postedId : claim.ours;
+    if (withdraw) {
+      await deleteComment(ctx, claim.commentId);
+      winner.claims--;
+    }
+  }
+  return answer({ won: winner.ours, claim: winner });
 }
 
 export async function handleUnclaimIssue({ issueUrl }, extra) {
   const ctx = await claimContext(issueUrl, extra?.laneCredential);
-  const comments = await ctx.readComments();
-  const ours = comments.filter(comment => claimOf([comment], ctx.app)?.ours);
+  const claims = await ctx.readClaims();
+  const withdrawn = new Set();
   let removed = 0;
-  for (const comment of ours) {
-    if (await deleteComment(ctx, comment.id)) removed++;
+  for (const claim of claims.filter(claim => claim.ours)) {
+    if (await deleteComment(ctx, claim.commentId)) removed++;
+    withdrawn.add(claim.commentId);
   }
-  // Read again for claims posted meanwhile; a lagging read may still list the withdrawn ones.
-  const withdrawn = new Set(ours.map(comment => comment.id));
-  const remaining = ours.length ? (await ctx.readComments()).filter(comment => !withdrawn.has(comment.id)) : comments;
-  return answer({ removed, claim: claimOf(remaining, ctx.app) });
+  // Read again for claims posted meanwhile. A lagging list may still include withdrawn IDs.
+  const remaining = withdrawn.size ? (await ctx.readClaims()).filter(claim => !withdrawn.has(claim.commentId)) : claims;
+  return answer({ removed, claim: winningClaim(remaining) });
 }

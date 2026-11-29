@@ -21,6 +21,7 @@ is set too, so no person's token is ever within reach.
 | `PRO_APP_PRIVATE_KEY_FILE` | yes | The App's private key, a PEM file mounted from the Secret in pro's namespace. It is read again at each token mint, so a rotated key needs no restart. |
 | `PRO_APP_OWNER` | yes | The home account: the organization or user the App and the boards live on |
 | `PRO_APP_ORGANIZATION` | yes | The organization identified by the configured principal clients |
+| `PRO_CLAIM_APP_SLUGS` | no | Comma-separated App slugs whose claims this workspace accepts. See [Claims](#claims). |
 | `PRO_APP_CALLER_ISSUER` | over HTTP | The installation's Dex, which issues the callers' tokens ([Callers](#callers)) |
 | `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client (chart default `pro`) |
 | `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `org-a-principal`: they map a token to `PRO_APP_ORGANIZATION` |
@@ -31,7 +32,8 @@ is set too, so no person's token is ever within reach.
 | `PRO_LANE_ADDRESS` | no | The loopback lane endpoint for devctl, for example `127.0.0.1:8081` |
 | `PRO_WRITES` | no | `true` lets writes through. Unset, every write is refused. |
 
-In the chart, `app.enabled: true` sets these from `app.*` and runs one
+In the chart, set `PRO_CLAIM_APP_SLUGS` through `env`.
+`app.enabled: true` configures the workspace App from `app.*` and runs one
 replica with strategy `Recreate`. It mounts the key Secret into pro's
 container only. `extraContainers` adds `devctl serve`, and
 `service.extraPorts` exposes its MCP port.
@@ -206,11 +208,15 @@ A claim is a marker comment that a GitHub App writes on the issue. It says
 which installation executes the issue:
 
 ```
-<!-- pro-claim {"installation":12345678,"organization":"org-a","runner":"r1","host":"h1","key":"…"} -->
+<!-- pro-claim {"installation":12345678,"organization":"org-a","runner":"r1","host":"h1"} -->
 ```
 
-- **Who counts.** Only a comment that an App wrote counts. A person's comment
-  that copies a marker is ignored.
+- **Who counts.** The workspace App's own markers always count. A foreign
+  marker must come from a bot attributed to a GitHub App or with a login
+  ending in `[bot]`. GitHub Actions markers are ignored. Set
+  `PRO_CLAIM_APP_SLUGS` to accept foreign claims only from the listed Apps,
+  for example `org-a-app,org-b-app`. An empty list accepts only the workspace
+  App. Use the same list of participating Apps across workspaces sharing issues.
 - **Who wins.** When several claims stand, the lowest comment ID wins.
 - **What a read answers.** `{ours, installation, organization, runner, host,
   by, commentId, commentUrl, createdAt, claims}`:
@@ -219,10 +225,14 @@ which installation executes the issue:
 - **Claim an issue.** `claim_issue` takes a required `issueUrl` (an issue URL
   or `owner/repo#number`) and optional `runner` and `host` strings. It returns
   `{won, claim}`, with `won` true when the workspace App owns the winner.
-  If a claim already stands, the tool returns it without posting. Otherwise
-  it posts a marker with the repository owner's installation ID and
-  `PRO_APP_ORGANIZATION`, then reads the comments again. The lowest comment
-  ID wins. A caller whose new comment loses deletes that comment.
+  If a claim already stands, the tool skips the post. Otherwise it posts a
+  marker with the repository owner's installation ID and `PRO_APP_ORGANIZATION`.
+  It reads the listing up to three times to find that marker before deciding
+  who won. If the marker stays invisible, the tool returns a retryable error
+  with the posted comment ID. If an earlier marker from the same workspace wins,
+  the call withdraws its redundant post. Before reporting a foreign winner, it
+  deletes all its own visible markers, including leftovers from earlier calls.
+  A failed deletion reports the comment ID so the caller can retry `claim_issue`.
 - **Withdraw a claim.** `unclaim_issue` takes the same required `issueUrl`.
   It deletes every claim comment written by the workspace App and returns
   `{removed, claim}`. `removed` counts the deletions and `claim` is the

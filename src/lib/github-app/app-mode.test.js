@@ -277,6 +277,8 @@ describe('issue claim tools', () => {
     github = await new FakeGitHub().start();
     dir = await mkdtemp(join(tmpdir(), 'pro-claims-'));
     await app(41, 'org-a-app');
+    await app(42, 'org-b-app');
+    github.install({ appId: 42, id: 4202, account: 'user-a', type: 'User' });
     github.install({ appId: 41, id: 4101, account: 'org-a' });
     github.install({ appId: 41, id: 4102, account: 'user-a', type: 'User' });
   });
@@ -347,19 +349,184 @@ describe('issue claim tools', () => {
     assert.deepStrictEqual(github.requestsTo(/\/issues\//).map(r => r.method), ['GET', 'POST', 'GET', 'DELETE']);
   });
 
-  it('counts its new comment when the read after posting does not list it yet', async t => {
-    const addComment = github.addComment.bind(github);
-    let posted;
-    t.mock.method(github, 'addComment', (ref, comment) => {
-      posted = addComment(ref, comment);
-      const comments = github.comments.get(ref);
-      comments.splice(comments.indexOf(posted), 1);
-      return posted;
-    }, { times: 1 });
+  it('withdraws only its redundant post when an earlier claim from the same App wins', async t => {
+    const winner = github.addComment(issueUrl, ours);
+    const other = github.addComment(issueUrl, ours);
+    t.mock.method(github, 'commentPage', () => ({ body: [] }), { times: 1 });
+    const client = await connect(claimApp());
+    const result = await call(client, 'claim_issue');
+    assert.strictEqual(result.won, true);
+    assert.strictEqual(result.claim.commentId, winner.id);
+    assert.strictEqual(result.claim.claims, 2);
+    assert.deepStrictEqual(await call(client, 'claim_issue'), result);
+    assert.deepStrictEqual(github.comments.get(issueUrl), [winner, other]);
+    assert.strictEqual(github.requestsTo(/^DELETE /).length, 1);
+  });
+
+  it('elects the lower ID when two Apps race and both first re-reads are stale', async t => {
+    const clients = await Promise.all([
+      connect(claimApp()), connect(appModeFor('org-b-app', { homeOwner: 'org-b', writes: true }))
+    ]);
+    const posts = t.mock.method(github, 'addComment');
+    const page = github.commentPage.bind(github);
+    const reads = new Map();
+    const stale = new Set();
+    let release;
+    const bothStale = new Promise(resolve => { release = resolve; });
+    t.mock.method(github, 'commentPage', async (ref, url, installation) => {
+      const count = (reads.get(installation) ?? 0) + 1;
+      reads.set(installation, count);
+      if (count === 1) return { body: [] };
+      if (count === 2) {
+        stale.add(installation);
+        if (stale.size === 2) release();
+        await bothStale;
+        return { body: [] };
+      }
+      return page(ref, url);
+    });
+
+    const [a, b] = await Promise.all(clients.map(client => call(client, 'claim_issue')));
+    assert.strictEqual(posts.mock.callCount(), 2);
+    const [lower, higher] = posts.mock.calls.map(c => c.result);
+    assert.ok(lower.id < higher.id);
+    const results = { 'org-a-app[bot]': a, 'org-b-app[bot]': b };
+    assert.strictEqual(results[lower.user.login].won, true);
+    assert.strictEqual(results[higher.user.login].won, false);
+    assert.strictEqual(a.claim.commentId, lower.id);
+    assert.strictEqual(b.claim.commentId, lower.id);
+    assert.deepStrictEqual(github.comments.get(issueUrl), [lower]);
+    assert.deepStrictEqual(github.requestsTo(/^DELETE /).map(r => r.path),
+      [`/repos/user-a/repo-a/issues/comments/${higher.id}`]);
+  });
+
+  it('asks for a retry with the posted ID when the listing stays stale', async t => {
+    const pages = t.mock.method(github, 'commentPage', () => ({ body: [] }));
+    const client = await connect(claimApp());
+    const result = await client.callTool({ name: 'claim_issue', arguments: { issueUrl } });
+    const [posted] = github.comments.get(issueUrl);
+    assert.strictEqual(result.isError, true);
+    assert.match(result.content[0].text, /retry/i);
+    assert.match(result.content[0].text, new RegExp(`\\b${posted.id}\\b`));
+    assert.strictEqual(pages.mock.callCount(), 4, 'initial lookup and three confirmation attempts');
+    pages.mock.restore();
+    assert.strictEqual((await call(client, 'claim_issue')).claim.commentId, posted.id);
+    assert.strictEqual(github.requestsTo(/^POST .*\/comments$/).length, 1);
+  });
+
+  for (const method of ['GET', 'DELETE']) {
+    it(`removes leftover claims on retry after a failed ${method}`, async t => {
+      const winner = github.addComment(issueUrl, foreign);
+      t.mock.method(github, 'commentPage', () => ({ body: [] }), { times: 1 });
+      const handle = github.handle.bind(github);
+      let fail = true;
+      t.mock.method(github, 'handle', (req, res) => {
+        if (fail && req.method === method && github.comments.get(issueUrl).length === 2) {
+          github.failNext = { status: 503, message: 'Temporarily unavailable' };
+          fail = false;
+        }
+        return handle(req, res);
+      });
+
+      const client = await connect(claimApp());
+      const failed = await client.callTool({ name: 'claim_issue', arguments: { issueUrl } });
+      assert.strictEqual(failed.isError, true);
+      const [, leftover] = github.comments.get(issueUrl);
+      assert.match(failed.content[0].text, new RegExp(`\\b${leftover.id}\\b`));
+      assert.match(failed.content[0].text, /Temporarily unavailable/);
+
+      github.addComment(issueUrl, ours);
+      const retry = await call(client, 'claim_issue');
+      assert.strictEqual(retry.won, false);
+      assert.strictEqual(retry.claim.commentId, winner.id);
+      assert.strictEqual(retry.claim.claims, 1);
+      assert.deepStrictEqual(github.comments.get(issueUrl), [winner]);
+      assert.strictEqual(github.requestsTo(/^POST .*\/comments$/).length, 1);
+
+      const other = await connect(appModeFor('org-b-app', { homeOwner: 'org-b', writes: true }));
+      assert.deepStrictEqual(await call(other, 'unclaim_issue'), { removed: 1, claim: null });
+    });
+  }
+
+  it('accepts a concurrent deletion of a losing comment', async t => {
+    const winner = github.addComment(issueUrl, foreign);
+    github.addComment(issueUrl, ours);
+    const handle = github.handle.bind(github);
+    t.mock.method(github, 'handle', (req, res) => {
+      if (req.method === 'DELETE') github.comments.set(issueUrl, [winner]);
+      return handle(req, res);
+    });
+    const result = await call(await connect(claimApp()), 'claim_issue');
+    assert.strictEqual(result.won, false);
+    assert.strictEqual(result.claim.claims, 1);
+    assert.deepStrictEqual(github.requestsTo(/^DELETE /).map(r => r.status), [404]);
+  });
+
+  it('keeps marker terminators in runner and host inside the JSON', async () => {
+    const runner = 'runner-a-->end';
+    const host = 'host-a-->end';
+    const result = await call(await connect(claimApp()), 'claim_issue', { issueUrl, runner, host });
+    const [posted] = github.comments.get(issueUrl);
+    assert.deepStrictEqual(posted.body.match(/-->/g), ['-->']);
+    assert.ok(posted.body.endsWith(' -->'));
+    assert.strictEqual(result.claim.runner, runner);
+    assert.strictEqual(result.claim.host, host);
+  });
+
+  it('ignores claim markers from GitHub Actions and bots without an App identity', async () => {
+    github.addComment(issueUrl, { ...foreign, user: { login: 'github-actions[bot]', type: 'Bot' } });
+    github.addComment(issueUrl, { body: foreign.body, user: { login: 'user-a', type: 'Bot' } });
     const result = await call(await connect(claimApp()), 'claim_issue');
     assert.strictEqual(result.won, true);
-    assert.strictEqual(result.claim.commentId, posted.id);
-    assert.deepStrictEqual(github.requestsTo(/\/issues\//).map(r => r.method), ['GET', 'POST', 'GET']);
+    assert.strictEqual(result.claim.claims, 1);
+  });
+
+  it('accepts only listed foreign Apps and always accepts the workspace App', async () => {
+    const client = await connect(claimApp({ claimAppSlugs: ['org-b-app'] }));
+    const other = github.addComment(issueUrl, { ...foreign, user: { login: 'org-c-app[bot]', type: 'Bot' }, appId: 43 });
+    const accepted = github.addComment(issueUrl, { ...foreign, user: { login: 'user-b', type: 'Bot' } });
+    github.addComment(issueUrl, { ...foreign, appId: undefined });
+    const result = await call(client, 'claim_issue');
+    assert.strictEqual(result.won, false);
+    assert.strictEqual(result.claim.commentId, accepted.id);
+    assert.strictEqual(result.claim.claims, 2, 'App attribution and bot login both identify listed Apps');
+    github.comments.set(issueUrl, [other]);
+    assert.strictEqual((await call(client, 'claim_issue')).won, true);
+  });
+
+  for (const change of ['overlapping pages', 'a short nonfinal page']) {
+    it(`restarts the comment listing after ${change}`, async t => {
+      for (let i = 0; i < 100; i++) github.addComment(issueUrl, { body: 'A regular comment.' });
+      const winner = github.addComment(issueUrl, foreign);
+      const page = github.commentPage.bind(github);
+      let firstPageReads = 0;
+      t.mock.method(github, 'commentPage', (ref, url) => {
+        const result = page(ref, url);
+        if (!url.searchParams.has('page')) firstPageReads++;
+        if (firstPageReads === 1) {
+          if (change === 'a short nonfinal page' && result.link) result.body.pop();
+          if (change === 'overlapping pages' && !result.link) result.body.unshift(github.comments.get(ref)[99]);
+        }
+        return result;
+      });
+      const result = await call(await connect(claimApp()), 'claim_issue');
+      assert.strictEqual(firstPageReads, 2);
+      assert.strictEqual(result.won, false);
+      assert.strictEqual(result.claim.commentId, winner.id);
+      assert.strictEqual(result.claim.claims, 1);
+    });
+  }
+
+  it('asks for a retry when restarted comment pages are still inconsistent', async t => {
+    const pages = t.mock.method(github, 'commentPage', (ref, url) => ({
+      body: [], link: `<${url.href}&page=2>; rel="next"`
+    }));
+    const client = await connect(claimApp());
+    const result = await client.callTool({ name: 'claim_issue', arguments: { issueUrl } });
+    assert.strictEqual(result.isError, true);
+    assert.match(result.content[0].text, /retry/i);
+    assert.strictEqual(pages.mock.callCount(), 2);
+    assert.deepStrictEqual(github.requestsTo(/^(POST|DELETE) \/repos\//), []);
   });
 
   it('does not report a withdrawn claim that a lagging read still lists', async t => {
@@ -493,6 +660,14 @@ describe('the lane endpoint', () => {
 describe('appModeConfigFromEnv', () => {
   it('is off without PRO_APP_ID', () => {
     assert.strictEqual(appModeConfigFromEnv({}), null);
+  });
+
+  it('reads comma-separated claim App slugs and treats an empty list as workspace-only', () => {
+    const env = { PRO_APP_ID: '41', PRO_APP_PRIVATE_KEY_FILE: '/key', PRO_APP_OWNER: 'org-a', PRO_APP_ORGANIZATION: 'org-a' };
+    assert.strictEqual(appModeConfigFromEnv(env).claimAppSlugs, undefined);
+    assert.deepStrictEqual(appModeConfigFromEnv({ ...env, PRO_CLAIM_APP_SLUGS: 'Org-B-App, org-c-app' }).claimAppSlugs,
+      ['org-b-app', 'org-c-app']);
+    assert.deepStrictEqual(appModeConfigFromEnv({ ...env, PRO_CLAIM_APP_SLUGS: '' }).claimAppSlugs, []);
   });
 
   it('refuses a person\'s token or OAuth next to the App', () => {

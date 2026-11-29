@@ -79,7 +79,8 @@ function nextLink(link) {
   return /<([^>]+)>;\s*rel="next"/.exec(link || '')?.[1] ?? null;
 }
 
-async function getPages(credential, path, what) {
+async function getPages(credential, path, what, { checkCommentPages = false } = {}) {
+  let restarted = false;
   const items = [];
   const seen = new Set();
   for (let url = path; url;) {
@@ -87,8 +88,16 @@ async function getPages(credential, path, what) {
     seen.add(url);
     const { data, headers } = await getJSON(credential, url, what);
     if (!Array.isArray(data)) throw new Error(`${what}: expected a list`);
-    items.push(...data);
     url = nextLink(headers.link);
+    if (checkCommentPages && (data[0]?.id <= items.at(-1)?.id || (url && data.length < PAGE_SIZE))) {
+      if (restarted) throw new Error(`${what}: comment pages are inconsistent. Retry the read.`);
+      restarted = true;
+      seen.clear();
+      items.length = 0;
+      url = path;
+      continue;
+    }
+    items.push(...data);
   }
   return items;
 }
@@ -232,7 +241,8 @@ function remember(map, key, value) {
 /** Read all comment pages through the repository owner's lane. */
 export function readIssueComments(credential, { owner, repo, issue_number }) {
   const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments`;
-  return getPages(credential, `${path}?per_page=${PAGE_SIZE}`, `Reading the comments of ${owner}/${repo}#${issue_number}`);
+  return getPages(credential, `${path}?per_page=${PAGE_SIZE}`,
+    `Reading the comments of ${owner}/${repo}#${issue_number}`, { checkCommentPages: true });
 }
 
 /**
@@ -247,7 +257,7 @@ async function claimFor(credential, issue) {
   const cached = appMode.claimCache.get(key);
   if (cached && cached.updatedAt === issue.updated_at && cached.comments === issue.comments) return cached.claim;
   const comments = await readIssueComments(credential, parseIssueRef(issue.html_url));
-  const claim = claimOf(comments, await appMode.app.app());
+  const claim = claimOf(comments, await appMode.app.app(), appMode.config.claimAppSlugs);
   remember(appMode.claimCache, key, { updatedAt: issue.updated_at, comments: issue.comments, claim });
   return claim;
 }

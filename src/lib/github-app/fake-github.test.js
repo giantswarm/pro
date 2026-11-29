@@ -123,11 +123,23 @@ export class FakeGitHub {
       created_at: '2026-11-22T00:00:00Z',
       html_url: `https://github.com/${ref.replace('#', '/issues/')}#issuecomment-${id}`
     };
-    if (appId !== undefined) comment.performed_via_github_app = { id: appId };
+    if (appId !== undefined) comment.performed_via_github_app = { id: appId, slug: this.apps.get(String(appId))?.slug };
     this.comments.get(ref).push(comment);
     const issue = this.issues.get(ref);
     issue.updated_at = new Date(Date.parse(issue.updated_at) + 60_000).toISOString();
     return comment;
+  }
+
+  commentPage(ref, url) {
+    const comments = this.comments.get(ref);
+    const page = Number(url.searchParams.get('page') || 1);
+    const size = Number(url.searchParams.get('per_page') || 30);
+    const end = page * size;
+    const body = comments.slice(end - size, end);
+    if (end >= comments.length) return { body };
+    const next = new URL(url);
+    next.searchParams.set('page', String(page + 1));
+    return { body, link: `<${next.href}>; rel="next"` };
   }
 
   /** Requests of one kind, for assertions. */
@@ -349,7 +361,7 @@ export class FakeGitHub {
       const ref = `${issueMatch[1]}/${issueMatch[2]}#${issueMatch[3]}`;
       if (!this.issues.has(ref)) return send(404, { message: 'Not Found' });
       if (!issueMatch[4]) return answer({ body: this.issueContent(ref) });
-      if (issueMatch[4] === '/comments') return answer({ body: this.comments.get(ref) });
+      if (issueMatch[4] === '/comments') return answer(await this.commentPage(ref, url, grant.installationId));
       if (issueMatch[4] === '/parent') {
         const parentUrl = this.issues.get(ref).parent_issue_url;
         const parentRef = parentUrl?.replace(`${this.url}/repos/`, '').replace('/issues/', '#');
