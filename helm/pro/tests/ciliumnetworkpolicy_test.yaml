@@ -105,6 +105,38 @@ tests:
             toPorts:
               - ports: [{port: "5554", protocol: TCP}]
 
+  - it: replaces the default Dex pod labels with the configured ones
+    # An issuer behind an in-cluster gateway: Cilium sees the gateway's proxy
+    # pods, which carry no app.kubernetes.io/name: dex.
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.dexEndpoint:
+        enabled: true
+        namespace: envoy-gateway-system
+        podLabels: {gateway.envoyproxy.io/owning-gateway-name: internal}
+        port: 10443
+    asserts:
+      - equal:
+          path: spec.egress[2].toEndpoints
+          value:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: envoy-gateway-system
+                k8s:gateway.envoyproxy.io/owning-gateway-name: internal
+
+  - it: selects Dex by its name label when no pod labels are configured
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.dexEndpoint.enabled: true
+    asserts:
+      - equal:
+          path: spec.egress[2].toEndpoints
+          value:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: agent-platform
+                k8s:app.kubernetes.io/name: dex
+
   - it: rejects an external issuer port that would open every port
     values:
       - values/app.yaml

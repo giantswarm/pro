@@ -214,10 +214,10 @@
                         },
                         "podLabels": {
                             "type": "object",
+                            "description": "Pod labels of the Dex backend. Set, they replace the default `app.kubernetes.io/name: dex` rather than add to it, for an issuer behind another in-cluster proxy, such as a gateway.",
                             "additionalProperties": {
                                 "type": "string"
-                            },
-                            "minProperties": 1
+                            }
                         },
                         "port": {
                             "type": "integer",
@@ -272,11 +272,10 @@
                         },
                         "podLabels": {
                             "type": "object",
-                            "description": "Pod labels that muster must also match in that namespace.",
+                            "description": "Pod labels that muster must also match in that namespace. Set, they replace the default `app.kubernetes.io/name: muster` rather than add to it.",
                             "additionalProperties": {
                                 "type": "string"
-                            },
-                            "minProperties": 1
+                            }
                         }
                     }
                 }

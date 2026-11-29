@@ -37,7 +37,8 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ $dex.namespace | quote }}
-            {{- range $key, $value := $dex.podLabels }}
+            {{- /* Replaced, not merged: a gateway's proxy pods carry no app.kubernetes.io/name: dex. */}}
+            {{- range $key, $value := ($dex.podLabels | default (dict "app.kubernetes.io/name" "dex")) }}
             {{ printf "k8s:%s" $key | quote }}: {{ $value | quote }}
             {{- end }}
       toPorts:
