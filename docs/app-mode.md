@@ -256,8 +256,12 @@ console.log(r.status, r.body.toString().slice(0, 300));'
 ```
 
 A `200` means App mode can serve the person's board. A `403` or `404` means
-it can't. The person's private repos and board then move into a personal
-organization, where the App reads everything.
+it can't.
+
+A personal setup needs no organization either way. Its repositories stay on
+the user account, the App is installed there on named repositories only, and
+the board is those repositories' issue statuses rather than a Projects
+board. Reading issue statuses as a board comes in a later change.
 
 **Answer:** not yet run against GitHub. It needs a test App installed on a
 user account.
