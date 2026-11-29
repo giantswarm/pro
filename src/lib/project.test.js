@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -32,7 +33,41 @@ describe('parseExtraBoards', () => {
     );
   });
 
+  const issues = { kind: 'issues', owner: 'user-a' };
+
+  it('accepts both repository issue signals and defaults to the Up Next label', () => {
+    const { inbox, work, queue } = parseExtraBoards(json({
+      inbox: issues,
+      work: { ...issues, signal: 'status', repositories: ['repo-a', 'repo-b'] },
+      queue: { ...issues, signal: 'label', name: 'Queue', labels: { Todo: 'todo' } }
+    }));
+    assert.deepEqual(inbox, { ...issues, name: 'Inbox Board', signal: 'label', labels: { 'Up Next': 'up-next' } });
+    assert.deepEqual(work, { ...issues, name: 'Work Board', signal: 'status', repositories: ['repo-a', 'repo-b'] });
+    assert.deepEqual(queue, { ...issues, name: 'Queue', signal: 'label', labels: { Todo: 'todo' } });
+    assert.deepEqual(parseExtraBoards(json({ team: { ...board, kind: 'project' } })), parseExtraBoards(json({ team: board })));
+  });
+
+  it('refuses to start with a repository issue board outside App mode', () => {
+    const env = { ...process.env, PRO_EXTRA_BOARDS: json({ inbox: issues }), PRO_APP_ID: '', GITHUB_API_TOKEN: 'test-token' };
+    const p = spawnSync(process.execPath, ['bin/index.js'], { env, encoding: 'utf8' });
+    assert.equal(p.status, 1);
+    assert.match(p.stderr, /repository issue board 'inbox' requires App mode/);
+  });
+
   const refused = [
+    ...[
+      [{ ...issues, kind: 'other' }, 'kind'],
+      [{ ...issues, signal: null }, 'signal'],
+      [{ ...issues, signal: 'status', labels: {} }, 'labels'],
+      [{ kind: 'issues' }, 'owner'],
+      [{ ...issues, id: 'PVT_a' }, 'id'],
+      [{ ...issues, number: 1 }, 'number'],
+      [{ ...issues, repositories: ['org-a/repo-a'] }, 'repositories'],
+      [{ ...issues, repositories: 'repo-a' }, 'repositories'],
+      [{ ...issues, labels: [] }, 'labels'],
+      [{ ...issues, labels: { Todo: '' } }, 'labels'],
+      [{ ...issues, labels: { Todo: 'todo', Next: 'TODO' } }, 'labels']
+    ].map(([entry, property]) => [`a repository issue board with invalid ${property}`, json({ inbox: entry }), new RegExp(`board 'inbox'.*${property}`)]),
     ['a value that is no JSON', '{team', /PRO_EXTRA_BOARDS: not valid JSON/],
     ['a value that is no object', json([board]), /expected a JSON object of board key/],
     ['a key that is no resource URI scheme', json({ 'My Board': board }), /board key 'My Board' must be lowercase/],

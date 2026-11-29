@@ -1,7 +1,7 @@
 /**
  * A fake GitHub for App mode's tests: App JWT endpoints, installation tokens,
  * the REST Projects API with a small `q` matcher, issues, comments, parents,
- * dependencies and one GraphQL query. It answers conditional requests like
+ * dependencies and repository planning statuses. It answers conditional requests like
  * GitHub: an unchanged answer is a 304 that leaves x-ratelimit-used alone.
  * Every request is recorded, with the token it carried.
  *
@@ -46,6 +46,8 @@ export class FakeGitHub {
     this.budget = new Map();        // installationId -> { core, graphql } used
     this.boards = new Map();        // `${owner}/${number}` -> board
     this.issues = new Map();        // 'o/r#n' -> issue
+    this.planningStatuses = new Map(); // owner/repo -> statuses in display order
+    this.maxPageSize = 100;
     this.comments = new Map();      // 'o/r#n' -> [comment]
     this.blockedBy = new Map();     // 'o/r#n' -> ['o/r#n']
     this.requests = [];
@@ -70,9 +72,9 @@ export class FakeGitHub {
     this.apps.set(String(id), { id, slug, publicKey });
   }
 
-  install({ appId, id, account, type = 'Organization', permissions }) {
+  install({ appId, id, account, type = 'Organization', permissions, repositories = [] }) {
     this.installations.set(`${appId} ${account.toLowerCase()}`, {
-      id, appId: String(appId), account, type,
+      id, appId: String(appId), account, type, repositories,
       permissions: permissions ?? { issues: 'write', organization_projects: 'read', metadata: 'read', pull_requests: 'write' }
     });
   }
@@ -87,6 +89,8 @@ export class FakeGitHub {
     const [, owner, repo, number] = /^([^/]+)\/([^#]+)#(\d+)$/.exec(ref);
     const full = {
       number: Number(number),
+      node_id: `I_${this.issues.size + 1}`,
+      status: null,
       title: `Issue ${ref}`,
       body: '',
       state: 'open',
@@ -264,6 +268,25 @@ export class FakeGitHub {
     if (url.pathname === '/graphql') {
       used.graphql++;
       const { query, variables } = JSON.parse(body);
+      if (query.includes('planningStatuses')) {
+        const statuses = this.planningStatuses.get(`${variables.owner}/${variables.repo}`) ?? [];
+        const start = Number(variables.after ?? 0);
+        const end = start + Math.min(variables.first, this.maxPageSize);
+        const connection = { nodes: statuses.slice(start, end), pageInfo: { hasNextPage: end < statuses.length, endCursor: String(end) } };
+        return send(200, { data: { repository: { planningStatuses: connection } } }, limitHeaders());
+      }
+      if (query.includes('setIssueStatus')) {
+        const entry = [...this.issues].find(([, issue]) => issue.node_id === variables.issueId);
+        const status = this.planningStatuses.get(entry?.[0].split('#')[0])?.find(s => s.id === variables.statusId);
+        if (!status || grant.permissions.issues !== 'write') return send(403, { message: 'Cannot set this status' });
+        const issue = entry[1];
+        issue.status = status;
+        return send(200, { data: { setIssueStatus: { issue: { id: issue.node_id } } } }, limitHeaders());
+      }
+      if (query.includes('... on Issue { url }')) {
+        const issue = [...this.issues.values()].find(i => i.node_id === variables.id && !i.pull_request);
+        return send(200, { data: { node: issue ? { url: issue.html_url } : null } }, limitHeaders());
+      }
       if (/projectItems/.test(query)) {
         const ref = variables.issueUrl.replace('https://github.com/', '').replace('/issues/', '#');
         const nodes = [];
@@ -275,6 +298,24 @@ export class FakeGitHub {
         return send(200, { data: { resource: this.issues.has(ref) ? { projectItems: { nodes } } : null } }, limitHeaders());
       }
       return send(200, { data: {} }, limitHeaders());
+    }
+
+    const labelPath = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(url.pathname);
+    if (labelPath && ['POST', 'DELETE'].includes(req.method)) {
+      if (grant.permissions.issues !== 'write') return send(403, { message: 'Issues write required' });
+      const issue = this.issues.get(`${labelPath[1]}#${labelPath[2]}`);
+      if (!issue) return send(404, { message: 'Issue not found' });
+      const names = issue.labels.map(label => label.name);
+      if (req.method === 'POST') {
+        for (const name of JSON.parse(body).labels) {
+          if (!names.some(n => n.toLowerCase() === name.toLowerCase())) issue.labels.push({ name });
+        }
+      } else {
+        const name = decodeURIComponent(labelPath[3]).toLowerCase();
+        issue.labels = issue.labels.filter(label => label.name.toLowerCase() !== name);
+      }
+      used.core++;
+      return send(200, issue.labels, limitHeaders());
     }
 
     if (!['GET', 'HEAD'].includes(req.method)) return send(403, { message: 'Resource not accessible by integration' });
@@ -293,6 +334,37 @@ export class FakeGitHub {
       res.writeHead(200, { 'content-type': 'application/json', etag, ...(data.link ? { link: data.link } : {}), ...limitHeaders() });
       res.end(text);
     };
+
+    const paged = (items, wrap = page => page) => {
+      const size = Math.min(Number(url.searchParams.get('per_page') ?? 30), this.maxPageSize);
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const next = new URL(url);
+      next.searchParams.set('page', page + 1);
+      return answer({ body: wrap(items.slice((page - 1) * size, page * size)),
+        link: page * size < items.length ? `<${next.href}>; rel="next"` : undefined });
+    };
+    if (url.pathname === '/installation/repositories') {
+      const install = [...this.installations.values()].find(i => i.id === grant.installationId);
+      const repos = install.repositories.map(name => ({ name, owner: { login: install.account } }));
+      return paged(repos, repositories => ({ total_count: repos.length, repositories }));
+    }
+
+    const repoIssues = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(url.pathname);
+    if (repoIssues) {
+      // As for a private repository: invisible outside the token's installation.
+      const install = [...this.installations.values()].find(i => i.id === grant.installationId);
+      const [repoOwner, repoName] = repoIssues[1].split('/');
+      if (install.account.toLowerCase() !== repoOwner.toLowerCase() || !install.repositories.some(name => name.toLowerCase() === repoName.toLowerCase())) {
+        return send(404, { message: 'Not Found' });
+      }
+      const state = url.searchParams.get('state') ?? 'open';
+      const assignee = url.searchParams.get('assignee');
+      const labels = url.searchParams.get('labels')?.toLowerCase().split(',') ?? [];
+      const issues = [...this.issues.keys()].filter(ref => ref.startsWith(`${repoIssues[1]}#`)).map(ref => this.issueContent(ref));
+      return paged(issues.filter(issue => (state === 'all' || issue.state === state)
+        && (!assignee || issue.assignees.some(user => user.login === assignee))
+        && labels.every(name => issue.labels.some(label => label.name.toLowerCase() === name))));
+    }
 
     const boardMatch = /^\/(orgs|users)\/([^/]+)\/projectsV2\/(\d+)(\/fields|\/items(?:\/(\d+))?)$/.exec(url.pathname);
     if (boardMatch) {

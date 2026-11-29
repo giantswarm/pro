@@ -1,8 +1,9 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
-const fieldsModule = { listFields: mock.fn() };
+const fieldsModule = { ...await import('../fields.js'), listFields: mock.fn() };
 const apiModule = {
+  ...await import('../api.js'),
   graphQLWithAuth: mock.fn(),
   // The real helper: it only interprets the error graphQLWithAuth throws.
   async withPartialData(request, tolerate) {

@@ -28,6 +28,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { tools, toolHandlers } from './tools.js';
+import { BOARDS } from '../project.js';
 import { validateToolArguments } from './validate.js';
 import { listResources, readResource } from './resources.js';
 import { logger } from '../logger.js';
@@ -97,6 +98,13 @@ export function createMCPServer({ appMode } = {}) {
     }
 
     try {
+      if (BOARDS[args?.board]?.kind === 'issues') {
+        const supported = ['list_issues', 'get_issue_details', 'get_board_schema', 'update_issue_field'];
+        if (!supported.includes(name)) throw new Error(`${name} is unavailable on repository issue board '${args.board}' (kind "issues")`);
+        if (name === 'update_issue_field' && typeof args.fieldName === 'string' && args.fieldName.toLowerCase() !== 'status') {
+          throw new Error(`Repository issue board '${args.board}' (kind "issues") supports updating only Status, got '${args.fieldName}'`);
+        }
+      }
       // Every call is checked against the tool's declared inputSchema, so no
       // handler runs with a missing, unknown or mistyped argument.
       const validated = validateToolArguments(toolsByName.get(name), args);

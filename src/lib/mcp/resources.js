@@ -9,6 +9,7 @@
  * boards and the ones PRO_EXTRA_BOARDS adds.
  */
 
+import { issueBoardOptions } from '../github-app/issue-board.js';
 import { listFields } from '../fields.js';
 import { fetchPaginated } from '../api.js';
 import { BOARDS, BOARD_NAMES, LIST_ITEMS_OVERVIEW_QUERY } from '../project.js';
@@ -73,6 +74,12 @@ async function getSchemaResource(boardKey, token) {
   }
   try {
     logger.info(`MCP: Generating schema resource for ${boardKey} board`);
+
+    if (board.kind === 'issues') {
+      const options = await issueBoardOptions(board, token);
+      return { contents: [{ uri: `${boardKey}://schema`, mimeType: 'application/json',
+        text: JSON.stringify({ fields: { Status: options }, issueFilters: ['state', 'assignee', 'labels'] }) }] };
+    }
 
     const fields = await listFields(board.id, token);
 
@@ -278,9 +285,12 @@ export async function listResources() {
       {
         uri: `${boardKey}://schema`,
         name: `${board.name} Field Schema`,
-        description: `Compact schema of the ${board.name}: single-select field names with valid option values, date/text/iteration fields, issue-level filters (assignee, label, state, keyword, updated, reason), repository guidance, and content policy. Read this first to discover valid field names and filter parameters.`,
+        description: board.kind === 'issues' ? `Status options and issue filters of the ${board.name}.` : `Compact schema of the ${board.name}: single-select field names with valid option values, date/text/iteration fields, issue-level filters (assignee, label, state, keyword, updated, reason), repository guidance, and content policy. Read this first to discover valid field names and filter parameters.`,
         mimeType: 'application/json'
-      },
+      }
+    );
+    if (board.kind === 'issues') continue;
+    resources.push(
       {
         uri: `${boardKey}://overview`,
         name: `${board.name} Overview`,
@@ -320,6 +330,7 @@ export async function readResource(uri, extra) {
     }
 
     if (resourceType === 'overview') {
+      if (BOARDS[boardKey].kind === 'issues') throw new Error(`Overview is unavailable on repository issue board '${boardKey}'`);
       return await getOverviewResource(boardKey, token);
     }
 

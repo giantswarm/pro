@@ -99,7 +99,7 @@ networkPolicy:
 | Permission | For |
 |---|---|
 | Organization projects: read | the board of an organization |
-| Issues: read | issues, their comments (claims), parents and dependencies |
+| Issues: read (write for Status updates) | issues, their comments (claims), parents and dependencies |
 | Metadata: read | always granted |
 | Pull requests, Checks, Commit statuses, Actions, Contents: read | devctl's PR verdicts, through the lane |
 
@@ -153,7 +153,7 @@ trusting the network.
 
 ## Tools
 
-pro serves every tool in App mode, with the same names and arguments:
+For Projects V2 boards, pro serves every tool in App mode with the usual names and arguments.
 
 - **`list_issues`** reads the board through the REST Projects API, with the
   board's filter syntax as `q`. It reads every page conditionally, so an
@@ -172,6 +172,13 @@ pro serves every tool in App mode, with the same names and arguments:
   refuse to run, before any GitHub call. The lane refuses writes too
   ([github-lane.md](github-lane.md#while-writes-are-off)).
 
+A repository issue board serves `list_issues`, `get_issue_details`,
+`get_board_schema`, its schema resource and `update_issue_field` for Status.
+It reads issue pages through conditional REST requests. Status comes from
+mapped labels or the repository issue's own status. Repository issue boards
+have been tested against the fake GitHub only. Validation with an installation
+token is pending. See [Repository issue boards](extra-boards.md#repository-issue-boards).
+
 A read answers `structuredContent` (the same JSON as its text) and `_meta`:
 
 - `nextPollMs`: when to poll this read again. muster's triggers and
@@ -189,7 +196,7 @@ Every field a run reads is always present:
 | Field | |
 |---|---|
 | `issue` | The issue's URL: a trigger's key and subject, which `get_issue_details`, `update_issue_field` and the claim tools take as `issueUrl` |
-| `itemId` (and `id`) | The board item's node ID |
+| `itemId` (and `id`) | The board item's node ID, or the issue's node ID on a repository issue board |
 | `title`, `number`, `url`, `repo` | |
 | `state`, `closed` | `OPEN` or `CLOSED`; `closed` as a boolean |
 | `status` | The board's Status option, `''` when unset |
@@ -199,6 +206,9 @@ Every field a run reads is always present:
 | `fields` | The item's single-select, iteration, date, text and number values |
 | `claim` | The winning claim, or `null` ([Claims](#claims)) |
 | `closedAt`, `assignees`, `labels`, `openBlockedBy`, `openBlocking` | Only when set. The last two are counts. |
+
+On a repository issue board, `fields` is `{}`, `priority` is
+`{name: '', index: 0}`, and `updatedAt` comes from the issue itself.
 
 Next to `issues` come `count`, `hidden` (items whose content the App can't
 read), `truncated` and `nextCursor`.
@@ -210,7 +220,7 @@ read), `truncated` and `nextCursor`.
 | `issue`, `itemId`, `board`, `number`, `title`, `body`, `url`, `repo`, `author` | |
 | `state`, `closed`, `closedAt` | |
 | `closedByApp` | Closed by the workspace App: a run's doing, not a person's |
-| `status`, `priority`, `fields` | From its item on `board`; `''`, the unset priority and `{}` when it isn't on the board |
+| `status`, `priority`, `fields` | From its item on `board` (on a repository issue board, the same values as `list_issues`). `''`, the unset priority and `{}` when it isn't on the board |
 | `assignee`, `assignees`, `labels` | |
 | `createdAt`, `updatedAt` | `updatedAt` as in `list_issues` |
 | `parent` | `{issue, assignee}` of the parent issue, or `null` |
@@ -260,8 +270,9 @@ it can't.
 
 A personal setup needs no organization either way. Its repositories stay on
 the user account, the App is installed there on named repositories only, and
-the board is those repositories' issue statuses rather than a Projects
-board. Reading issue statuses as a board comes in a later change.
+the board is those repositories' issues rather than a Projects board: a
+[repository issue board](extra-boards.md#repository-issue-boards) reads their
+labels or issue statuses through the App's repository access.
 
 **Answer:** not yet run against GitHub. It needs a test App installed on a
 user account.
