@@ -113,6 +113,17 @@ app:
   graphqlPointsPerMinute: 1000
   # The loopback lane endpoint devctl serve in this pod sends its GitHub requests to.
   laneAddress: "127.0.0.1:8081"
+  # No GitHub App can read a Projects board owned by a user account. Set
+  # `board` (users/<user>/projects/<number>, also an entry of PRO_EXTRA_BOARDS
+  # in `env`) to read that one board with a classic personal access token
+  # whose scopes are exactly repo and read:project, from this Secret in pro's
+  # namespace, mounted only by pro. Its risk: docs/app-mode.md, "A board owned
+  # by a user account". Off while `board` is empty.
+  boardToken:
+    board: ""
+    secret:
+      name: pro-board-token
+      key: token
 
 # Further containers of the pod, such as devctl serve, which uses the lane
 # endpoint above and holds no GitHub credential of its own.

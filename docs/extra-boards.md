@@ -82,6 +82,10 @@ bearer-only modes. A private board is visible only to the people GitHub shows it
 to, so on a shared deployment every caller sees the board's key, but only those
 with access to the project can use it.
 
+In App mode, the workspace App reads an organization's board. No App can read
+a board owned by a user account: one such board can be read with a board
+token, see [A board owned by a user account](app-mode.md#a-board-owned-by-a-user-account).
+
 ## Repository issue boards
 
 In App mode, a board with `"kind": "issues"` serves the issues of repositories

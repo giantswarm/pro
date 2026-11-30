@@ -13,7 +13,9 @@ pro's lanes. [GitHub lane](github-lane.md) describes their shared API.
 
 App mode is on when `PRO_APP_ID` is set. The server refuses to start in App
 mode when `GITHUB_API_TOKEN`, `GITHUB_OAUTH_CLIENT_ID` or `OAUTH_BEARER_ONLY`
-is set too, so no person's token is ever within reach.
+is set too, so no person's token is within reach. The one exception is the
+[board token](#a-board-owned-by-a-user-account), which reads one board owned
+by a user account and nothing else.
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -31,6 +33,7 @@ is set too, so no person's token is ever within reach.
 | `PRO_CACHE_MB` | no | Each lane's conditional cache, default 64 |
 | `PRO_LANE_ADDRESS` | no | The loopback lane endpoint for devctl, for example `127.0.0.1:8081` |
 | `PRO_WRITES` | no | `true` lets writes through. Unset, every write is refused. |
+| `PRO_BOARD_TOKEN_BOARD`, `PRO_BOARD_TOKEN_FILE` | no | One board owned by a user account, read with a board token. See [A board owned by a user account](#a-board-owned-by-a-user-account). |
 
 In the chart, set `PRO_CLAIM_APP_SLUGS` through `env`.
 `app.enabled: true` configures the workspace App from `app.*` and runs one
@@ -270,33 +273,82 @@ Both tools are listed in every mode. Running them requires App mode,
 `PRO_WRITES=true` and an installation on the repository owner. Both return
 the same JSON in the text response and in `structuredContent`.
 
-## Boards owned by a user account
+## A board owned by a user account
 
-GitHub's documentation says installation tokens can't read a board owned by
-a user account. Its OpenAPI description lists the endpoints as available to
-Apps. pro reads such a board under `/users/{user}/projectsV2/{number}`,
-through the App's installation on that user.
+No GitHub App can read a Projects board owned by a user account. Apps get a
+permission for organization boards only, and GitHub refuses an installation
+token on `/users/{user}/projectsV2/…`. App mode can read one such board with a
+personal access token instead: the **board token**. Every other read stays the
+App's: the issues, their comments and claims, parents, blockers and pull
+requests.
 
-One read-only call with an installation token decides which is true. The
-App must be installed on the user account. Run it with App mode's variables
-set and `PRO_APP_OWNER` set to the user:
+**Configuration.** Both variables, or neither:
 
-```bash
-node --input-type=module -e '
-import { AppMode, appModeConfigFromEnv } from "./src/lib/github-app/app-mode.js";
-const appMode = new AppMode(appModeConfigFromEnv(process.env));
-const r = await appMode.credential().send({ url: `${appMode.apiUrl}/users/${appMode.homeOwner}/projectsV2?per_page=1` });
-console.log(r.status, r.body.toString().slice(0, 300));'
-```
+| Variable | Meaning |
+|---|---|
+| `PRO_BOARD_TOKEN_BOARD` | The board, as `users/<user>/projects/<number>` (or its `https://github.com/` URL). It must also be a Projects entry of `PRO_EXTRA_BOARDS`, with the same owner and number and the board's node ID. |
+| `PRO_BOARD_TOKEN_FILE` | The token's file, mounted from a Secret in pro's namespace. It is read again for every request, so a rotated token needs no restart. |
 
-A `200` means App mode can serve the person's board. A `403` or `404` means
-it can't.
+In the chart, set `app.boardToken.board`. The token comes from the Secret
+`app.boardToken.secret.name` (default `pro-board-token`), key
+`app.boardToken.secret.key` (default `token`), mounted into pro's container
+only. Add the board to `PRO_EXTRA_BOARDS` through `env`.
 
-A personal setup needs no organization either way. Its repositories stay on
-the user account, the App is installed there on named repositories only, and
-the board is those repositories' issues rather than a Projects board: a
-[repository issue board](extra-boards.md#repository-issue-boards) reads their
-labels or issue statuses through the App's repository access.
+pro refuses to start when:
 
-**Answer:** not yet run against GitHub. It needs a test App installed on a
-user account.
+- the board belongs to an organization, or the setting names more than one
+  board;
+- the board isn't exactly one entry of `PRO_EXTRA_BOARDS`, or its node ID
+  differs from GitHub's;
+- the token isn't a classic personal access token (`ghp_…`) whose scopes are
+  exactly `repo` and `read:project`. A fine-grained token can't read a user's
+  board;
+- the App isn't installed on the board's owner.
+
+**The risk.** A token with only `read:project` sees the board's items without
+their content: no title, no URL, no repository. So the board token needs
+`repo` too, and `repo` is full read and write access to every private
+repository its person can reach. Whoever reads the Secret holds that access.
+Use a dedicated token for this alone, keep the Secret in pro's namespace, and
+revoke the token when the board isn't needed any more.
+
+**How pro narrows it.** The token goes through a lane of its own, never
+through the lane endpoint devctl uses:
+
+- **Only the board.** It sends only `GET` requests for the board's project,
+  fields and items, including one item by ID. GitHub's page links name the
+  board under `/user/<owner ID>/projectsV2/<number>`; that form is allowed
+  once the start check has read the owner's ID. Any other method, path or
+  query parameter is refused before it reaches GitHub, and logged without
+  the token. No GraphQL request uses it.
+- **Exactly its scopes.** Every answer's `X-OAuth-Scopes` must name exactly
+  `repo` and `read:project`, in any order. Otherwise the read fails. GitHub
+  sends no `X-OAuth-Scopes` with a `304`, so a cached answer is revalidated
+  only within five minutes of the last check. After that the lane reads it
+  anew, for its scopes.
+- **Only the App's repositories.** An item stays only when its repository is
+  one the App's installation on the board's owner can read
+  (`GET /installation/repositories`, read for every call). Every board query
+  asks GitHub for those repositories only (`repo:a,b`), so a page's size and
+  cost say nothing about other items. Draft issues and any item from another
+  repository are also dropped before anything is cached, logged, counted or
+  answered. The board can hold issues of other private repositories, and
+  those never leave pro. A repository removed from the installation drops
+  out on the next call.
+- **No redirects.** The token's lane follows none: a redirect is an error.
+- **No quiet gaps.** An item without its content, such as a redacted one, is
+  an error, not an empty board. So is a spent rate budget: GitHub's refusal
+  pauses the token's lane, and reads fail until the reset.
+- **Never shown.** The token never appears in logs, errors, tool output or a
+  cache key.
+
+On that board, pro serves `list_issues`, `get_issue_details`,
+`get_board_schema` and its schema resource. Other board tools and its
+overview resource are refused. The board token's reads keep the lane's
+conditional requests and pacing, at `PRO_REST_POINTS_PER_MINUTE`. They spend
+the person's own rate budget, not the App's.
+
+A personal setup needs no organization: its repositories stay on the user
+account, and the App is installed there on named repositories only. Without
+a board token, a [repository issue board](extra-boards.md#repository-issue-boards)
+reads their labels or issue statuses as the board.
