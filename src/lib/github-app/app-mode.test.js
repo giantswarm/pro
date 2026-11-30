@@ -494,38 +494,30 @@ describe('issue claim tools', () => {
     assert.strictEqual((await call(client, 'claim_issue')).won, true);
   });
 
-  for (const change of ['overlapping pages', 'a short nonfinal page']) {
-    it(`restarts the comment listing after ${change}`, async t => {
+  for (const when of ['before', 'after']) {
+    it(`finds a claim exactly once when a comment is deleted ${when} the last page is read`, async t => {
       for (let i = 0; i < 100; i++) github.addComment(issueUrl, { body: 'A regular comment.' });
+      // The winner opens page 2; a deletion on page 1 moves it to page 1's end.
       const winner = github.addComment(issueUrl, foreign);
       const page = github.commentPage.bind(github);
-      let firstPageReads = 0;
-      t.mock.method(github, 'commentPage', (ref, url) => {
-        const result = page(ref, url);
-        if (!url.searchParams.has('page')) firstPageReads++;
-        if (firstPageReads === 1) {
-          if (change === 'a short nonfinal page' && result.link) result.body.pop();
-          if (change === 'overlapping pages' && !result.link) result.body.unshift(github.comments.get(ref)[99]);
-        }
-        return result;
+      const pages = t.mock.method(github, 'commentPage', (ref, url) => {
+        if (pages.mock.callCount() === (when === 'before' ? 1 : 2)) github.comments.get(ref).shift();
+        return page(ref, url);
       });
       const result = await call(await connect(claimApp()), 'claim_issue');
-      assert.strictEqual(firstPageReads, 2);
+      assert.deepStrictEqual(pages.mock.calls.map(c => c.arguments[1].searchParams.get('page')), [null, '2', null]);
       assert.strictEqual(result.won, false);
       assert.strictEqual(result.claim.commentId, winner.id);
       assert.strictEqual(result.claim.claims, 1);
+      assert.deepStrictEqual(github.requestsTo(/^(POST|DELETE) \/repos\//), []);
     });
   }
 
-  it('asks for a retry when restarted comment pages are still inconsistent', async t => {
-    const pages = t.mock.method(github, 'commentPage', (ref, url) => ({
-      body: [], link: `<${url.href}&page=2>; rel="next"`
-    }));
-    const client = await connect(claimApp());
-    const result = await client.callTool({ name: 'claim_issue', arguments: { issueUrl } });
+  it('refuses a comment listing whose pages name no last page', async t => {
+    t.mock.method(github, 'commentPage', (ref, url) => ({ body: [], link: `<${url.href}&page=2>; rel="next"` }));
+    const result = await connect(claimApp()).then(client => client.callTool({ name: 'claim_issue', arguments: { issueUrl } }));
     assert.strictEqual(result.isError, true);
-    assert.match(result.content[0].text, /retry/i);
-    assert.strictEqual(pages.mock.callCount(), 2);
+    assert.match(result.content[0].text, /no last page/);
     assert.deepStrictEqual(github.requestsTo(/^(POST|DELETE) \/repos\//), []);
   });
 

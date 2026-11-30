@@ -130,16 +130,20 @@ export class FakeGitHub {
     return comment;
   }
 
+  /** One numbered page of an issue's comments, linking the next and the last page as GitHub does. */
   commentPage(ref, url) {
     const comments = this.comments.get(ref);
     const page = Number(url.searchParams.get('page') || 1);
     const size = Number(url.searchParams.get('per_page') || 30);
-    const end = page * size;
-    const body = comments.slice(end - size, end);
-    if (end >= comments.length) return { body };
-    const next = new URL(url);
-    next.searchParams.set('page', String(page + 1));
-    return { body, link: `<${next.href}>; rel="next"` };
+    const body = comments.slice((page - 1) * size, page * size);
+    const pages = Math.ceil(comments.length / size);
+    if (page >= pages) return { body };
+    const to = number => {
+      const link = new URL(url);
+      link.searchParams.set('page', String(number));
+      return link.href;
+    };
+    return { body, link: `<${to(page + 1)}>; rel="next", <${to(pages)}>; rel="last"` };
   }
 
   /** Requests of one kind, for assertions. */

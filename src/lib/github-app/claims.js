@@ -21,7 +21,7 @@ const MARKER = /<!--\s*pro-claim\s+(\{[\s\S]*?\})\s*-->/;
  * @param {Object} comment - A REST issue comment
  * @returns {Object|null}
  */
-export function parseClaimMarker(comment) {
+function parseClaimMarker(comment) {
   if (comment?.user?.type !== 'Bot' || typeof comment.body !== 'string') return null;
   const match = MARKER.exec(comment.body);
   if (!match) return null;

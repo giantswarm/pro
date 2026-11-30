@@ -79,25 +79,26 @@ function nextLink(link) {
   return /<([^>]+)>;\s*rel="next"/.exec(link || '')?.[1] ?? null;
 }
 
-async function getPages(credential, path, what, { checkCommentPages = false } = {}) {
-  let restarted = false;
+/** The URL of a Link header's rel="last", if any. */
+function lastLink(link) {
+  return /<([^>]+)>;\s*rel="last"/.exec(link || '')?.[1] ?? null;
+}
+
+async function getList(credential, url, what) {
+  const { data, headers } = await getJSON(credential, url, what);
+  if (!Array.isArray(data)) throw new Error(`${what}: expected a list`);
+  return { data, link: headers.link };
+}
+
+async function getPages(credential, path, what) {
   const items = [];
   const seen = new Set();
   for (let url = path; url;) {
     if (seen.has(url)) throw new Error(`${what}: GitHub's pagination repeats a page`);
     seen.add(url);
-    const { data, headers } = await getJSON(credential, url, what);
-    if (!Array.isArray(data)) throw new Error(`${what}: expected a list`);
-    url = nextLink(headers.link);
-    if (checkCommentPages && (data[0]?.id <= items.at(-1)?.id || (url && data.length < PAGE_SIZE))) {
-      if (restarted) throw new Error(`${what}: comment pages are inconsistent. Retry the read.`);
-      restarted = true;
-      seen.clear();
-      items.length = 0;
-      url = path;
-      continue;
-    }
-    items.push(...data);
+    const page = await getList(credential, url, what);
+    items.push(...page.data);
+    url = nextLink(page.link);
   }
   return items;
 }
@@ -238,11 +239,30 @@ function remember(map, key, value) {
   map.set(key, value);
 }
 
-/** Read all comment pages through the repository owner's lane. */
-export function readIssueComments(credential, { owner, repo, issue_number }) {
-  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments`;
-  return getPages(credential, `${path}?per_page=${PAGE_SIZE}`,
-    `Reading the comments of ${owner}/${repo}#${issue_number}`, { checkCommentPages: true });
+/**
+ * Read all comment pages through the repository owner's lane, in ID order.
+ * GitHub numbers comment pages, so a comment deleted during the read moves
+ * every later comment one place up. Read first to last, the comment that
+ * moves onto an already read page is skipped. Read from the last page down,
+ * then the first page again, it is read twice at worst.
+ */
+export async function readIssueComments(credential, { owner, repo, issue_number }) {
+  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments?per_page=${PAGE_SIZE}`;
+  const what = `Reading the comments of ${owner}/${repo}#${issue_number}`;
+  const first = await getList(credential, path, what);
+  if (!nextLink(first.link)) return first.data;
+  const lastUrl = lastLink(first.link);
+  const last = lastUrl ? new URL(lastUrl) : null;
+  const pages = Number(last?.searchParams.get('page'));
+  if (!Number.isSafeInteger(pages) || pages < 2) throw new Error(`${what}: GitHub's pagination names no last page`);
+  const comments = new Map();
+  for (let page = pages; page >= 1; page--) {
+    last.searchParams.set('page', String(page));
+    // Page 1 again by its first URL, so an unchanged page answers from a 304.
+    const { data } = await getList(credential, page === 1 ? path : last.href, what);
+    for (const comment of data) comments.set(comment.id, comment);
+  }
+  return [...comments.values()].sort((a, b) => a.id - b.id);
 }
 
 /**
