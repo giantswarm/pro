@@ -66,6 +66,7 @@ export class AppMode {
     this.itemIndex = new Map();
     // Claims by issue, valid while the issue's updatedAt and comment count stay.
     this.claimCache = new Map();
+    this.labelWrites = new Map();
   }
 
   /** The lane of an installation, created on first use. */
@@ -126,7 +127,7 @@ export class AppMode {
  * per lane, for nextPollMs.
  */
 export class LaneCredential {
-  constructor(appMode, { priority, owner } = {}) {
+  constructor(appMode, { priority, owner } = {}, charged = new Map()) {
     if (priority !== undefined && !PRIORITIES.includes(priority)) {
       throw new Error(`Unknown priority class '${priority}'; one of ${PRIORITIES.join(', ')}`);
     }
@@ -134,8 +135,13 @@ export class LaneCredential {
     this.priority = priority;
     this.owner = owner;
     this.baseUrl = appMode.apiUrl;
-    this.charged = new Map();
+    this.charged = charged;
     this.fetch = this.fetch.bind(this);
+  }
+
+  /** Route an account-less path through this owner and count it toward the same tool call. */
+  forOwner(owner) {
+    return new LaneCredential(this.appMode, { owner, priority: this.priority }, this.charged);
   }
 
   /** A Fetch API function: lane refusals come back as GitHub-shaped errors. */
@@ -157,6 +163,9 @@ export class LaneCredential {
     let lane;
     try {
       const chosen = await this.appMode.laneFor(owner);
+      if (!chosen.installed && path === '/installation/repositories') {
+        throw new LaneRefusal('not-installed', `The App is not installed on ${owner}`, { status: 403 });
+      }
       lane = chosen.lane;
       // The home lane serves an account without an installation for reads
       // only; the lane tells reads from writes (a GraphQL query is a POST).

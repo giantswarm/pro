@@ -49,6 +49,7 @@ import {
   DEFAULT_MAX_PER_ISSUE
 } from '../comments.js';
 import { READ_ONLY, additiveWrite, destructiveWrite } from './annotations.js';
+import { updateRepositoryIssueStatus } from '../github-app/issue-board.js';
 import { listIssuesAsApp, getIssueDetailsAsApp } from '../github-app/reads.js';
 
 /**
@@ -382,6 +383,9 @@ export async function handleUpdateIssueField(args, extra) {
   try {
     const token = extractToken(extra);
     const board = (args.board || DEFAULT_BOARD).toLowerCase();
+    if (extra?.laneCredential && BOARDS[board]?.kind === 'issues') {
+      return await updateRepositoryIssueStatus(BOARDS[board], args, extra.laneCredential);
+    }
     const boardId = resolveBoardId(board);
     const boardName = `the ${board} board (#${BOARDS[board].number})`;
     logger.info('MCP: Updating issue field', { ...args, board });

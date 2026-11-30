@@ -70,7 +70,8 @@ Only the pro container mounts the Secret.
   answer of the lane carries one.
 - The lane refuses the paths that mint, list or revoke credentials
   (`/app`, `/app/*`, `/installation/*`, `/applications/*`, `/authorizations`),
-  whatever the method.
+  with one read available under `/installation/`. `GET /installation/repositories`
+  lists repositories accessible to the named installation.
 - Only processes in the pod can reach the loopback address, and the pod holds
   pro and devctl alone. So the lane endpoint takes no credential of its own.
 

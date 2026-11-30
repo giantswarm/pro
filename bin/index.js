@@ -19,6 +19,7 @@
 import { startMCPServer } from '../src/lib/mcp/server.js';
 import { startHTTPServer } from '../src/lib/mcp/http.js';
 import { logger } from '../src/lib/logger.js';
+import { listResources } from '../src/lib/mcp/resources.js';
 import { tools } from '../src/lib/mcp/tools.js';
 import { BOARDS } from '../src/lib/project.js';
 import { version } from '../src/lib/version.js';
@@ -38,7 +39,7 @@ if (process.argv.includes('--self-update')) {
   const transport = transportArg ? transportArg.split('=')[1] : 'stdio';
 
   const boardCount = Object.keys(BOARDS).length;
-  const resourceCount = boardCount * 2; // schema + overview per board
+  const resourceCount = (await listResources()).resources.length;
   logger.info(`Giant Swarm PRO MCP Server v${version} (${tools.length} tools, ${resourceCount} resources, ${boardCount} boards)`);
 
   let appModeConfig;

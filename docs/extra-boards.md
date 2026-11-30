@@ -1,11 +1,10 @@
 # Extra boards
 
 PRO serves the `roadmap` and `customer` boards out of the box. An installation
-can serve further GitHub Projects V2 boards next to them, such as a team's own
-board or a person's board in their user account, by setting `PRO_EXTRA_BOARDS`
-where the server starts.
+can add GitHub Projects V2 boards and, in App mode, repository issue boards
+by setting `PRO_EXTRA_BOARDS` where the server starts.
 
-## Configuration
+## Projects V2 boards
 
 `PRO_EXTRA_BOARDS` is a JSON object of board key to board:
 
@@ -22,6 +21,7 @@ where the server starts.
 
 | Property | Required | Meaning |
 |----------|----------|---------|
+| `kind` | no | `"project"` (the default) |
 | `id` | yes | The project's node ID (`PVT_...`) |
 | `number` | yes | The project's number, as in its URL |
 | `owner` | yes | The user or organization a short repository name resolves to on this board: `repository: "myrepo"` means `<owner>/myrepo` |
@@ -56,7 +56,7 @@ For a stdio client the variable goes next to the token:
 }
 ```
 
-## What an extra board gets
+### What an extra project board gets
 
 - Its key is a value of the `board` argument of every board-scoped tool
   (`list_issues`, `get_board_schema`, `get_item_by_issue`,
@@ -74,10 +74,63 @@ For a stdio client the variable goes next to the token:
 ID or issue URL alone (`get_issue_details`, `close_issue`, the sub-issue and
 relation tools, ...) need no board and work for items of any board.
 
-## Access
+### Project board access
 
 The server reads and writes an extra board as whoever its GitHub calls run as:
 the `GITHUB_API_TOKEN` in stdio and env-token mode, the caller in the OAuth and
 bearer-only modes. A private board is visible only to the people GitHub shows it
 to, so on a shared deployment every caller sees the board's key, but only those
 with access to the project can use it.
+
+## Repository issue boards
+
+In App mode, a board with `"kind": "issues"` serves the issues of repositories
+under one user or organization. It needs an `owner` and takes no project `id`
+or `number`. Its optional `name` defaults to `<Key> Board`.
+
+```json
+{
+  "inbox": {
+    "kind": "issues",
+    "owner": "user-a",
+    "repositories": ["repo-a", "repo-b"],
+    "signal": "label",
+    "labels": { "Up Next": "up-next", "Waiting": "on-hold" }
+  },
+  "work": { "kind": "issues", "owner": "user-a", "signal": "status" }
+}
+```
+
+Set `repositories` to a list of short repository names to restrict the board.
+Omit it to include every repository the App's installation on `owner` can read.
+pro reads the installation's repository list and each repository's issue pages
+conditionally. Unchanged pages cost no primary rate-limit points.
+
+| `signal` | How pro reads Status | How `update_issue_field` writes Status |
+| --- | --- | --- |
+| `label` (default) | The first option in `labels` whose label the issue carries, or `''` when none match. The default mapping is `{"Up Next": "up-next"}`. | Adds the selected label and removes other mapped labels on the issue. An empty `value` or `clear: true` removes all mapped labels. Other labels are preserved. |
+| `status` | The name of the repository issue's GitHub status, or `''` when unset. Omit `labels` with this signal. | Looks up the option in the issue's repository and sets its GitHub status. GitHub requires a status name for this update. |
+
+Setting a repository status can close or reopen the issue to match that status.
+GitHub can set a repository issue's status to Todo when someone is assigned,
+and to In progress or In review when a pull request is linked. Those actions
+leave labels alone. Repository issue statuses are in public preview.
+
+- `list_issues` takes `Status`, `state`, `assignee` and `labels` in `filters`
+  and `exclude`. It lists open issues by default, skips pull requests, and
+  accepts `closed` or `all` in a `state` filter. Comma-separated values match
+  any value within a field. A match on any excluded field leaves the issue
+  out. For example, use `{"board":"inbox","filters":{"Status":"Up Next"}}`
+  or `{"board":"work","filters":{"Status":"Todo"}}`. Option names accept the
+  same case and emoji variations as project field options.
+- `get_issue_details` and `update_issue_field` accept an `issueUrl` or an
+  `itemId`, the issue's node ID. Supply the board key with either form.
+  Updates require `PRO_WRITES=true` and only support `Status`.
+- `get_board_schema` and `{key}://schema` show one field, `Status`. Label
+  options carry their label in configuration order. Repository status options
+  carry their category key. pro reads them in repository order and keeps the
+  first occurrence of each name. Each repository's options are cached for
+  five minutes. An update uses the options available in the target repository.
+
+Other tools are refused when called on a repository issue board. pro also
+refuses to start with this board kind outside App mode.

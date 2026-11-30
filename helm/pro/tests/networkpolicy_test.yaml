@@ -71,6 +71,18 @@ tests:
                 - {port: 9080, protocol: TCP}
                 - {port: 9082, protocol: TCP}
 
+  - it: replaces the default muster pod labels with the configured ones
+    values:
+      - values/app.yaml
+    set:
+      networkPolicy.muster.podLabels:
+        app.kubernetes.io/instance: muster-org
+    asserts:
+      - equal:
+          path: spec.ingress[0].from[0].podSelector.matchLabels
+          value:
+            app.kubernetes.io/instance: muster-org
+
   - it: uses the Service port when devctl has no explicit targetPort
     values:
       - values/app.yaml

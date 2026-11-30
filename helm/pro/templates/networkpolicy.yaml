@@ -18,7 +18,8 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.muster.namespace | quote }}
           podSelector:
             matchLabels:
-              {{- toYaml .Values.networkPolicy.muster.podLabels | nindent 14 }}
+              {{- /* Replaced, not merged: a value Helm merged into the default could never drop its name label. */}}
+              {{- toYaml (.Values.networkPolicy.muster.podLabels | default (dict "app.kubernetes.io/name" "muster")) | nindent 14 }}
       ports:
         - port: {{ .Values.service.port }}
           protocol: TCP

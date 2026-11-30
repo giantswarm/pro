@@ -45,7 +45,7 @@ PRO (Portfolio Roadmap Organizer) is an MCP server that exposes Giant Swarm's Gi
 - **Roadmap Board** (#273) — company quarterly goals, team/SIG/WG issues
 - **Customer Board** (#345) — customer activities from private repos
 
-An installation can add boards with `PRO_EXTRA_BOARDS` (`docs/extra-boards.md`).
+An installation can add Projects V2 boards or, in App mode, repository issue boards with `PRO_EXTRA_BOARDS` (`docs/extra-boards.md`).
 
 ## Commands
 
@@ -96,16 +96,16 @@ Pure JavaScript (ES modules), no TypeScript. Node 20+.
 ### GitHub App layer (`src/lib/github-app/`)
 
 App mode (`docs/app-mode.md`): pro reads as the installation's workspace GitHub App for unattended runs. `docs/github-lane.md` is the contract with `devctl serve` in the same pod.
-- **`app-mode.js`** — `AppMode` (the App and one lane per installation; `appModeConfigFromEnv` refuses a person's token next to it) and `LaneCredential`, what a tool call threads as its `token` in App mode: `api.js` and `rest-api.js` turn it into a `fetch` for Octokit, so every existing tool goes through the lane of the account it touches (GraphQL: the home account's)
+- **`app-mode.js`** — `AppMode` (the App and one lane per installation; `appModeConfigFromEnv` refuses a person's token next to it) and `LaneCredential`, what a tool call threads as its `token` in App mode: `api.js` and `rest-api.js` turn it into a `fetch` for Octokit, so every existing tool goes through the lane of the account it touches (GraphQL defaults to the home account)
 - **`lane.js`** — `Lane`: one request in flight, priority classes (`merge` > `write` > `continuing` > `starting` > `metrics`), REST and GraphQL paced apart below a share of GitHub's secondary limits, the conditional cache (`cache.js`), refusals (`LaneRefusal`: saturated, paused after GitHub's rate limit, primary reserve, writes off, credential paths) and `nextPollMs` from the points one round of active observations costs. `clock.js` lets tests run it on a fake clock
 - **`app.js`** — the App's JWT, installations by account, tokens minted per installation (read-only with writes off)
-- **`reads.js`** — `list_issues` (REST Projects API, the board filter as `q`) and `get_issue_details` (by `issueUrl`) in App mode, structured for runs; `claims.js` reads claim markers (`<!-- pro-claim {...} -->`, App-written only, lowest comment ID wins). The two MCP claim tools use the same comment reads and ownership rules to write and withdraw claims
+- **`reads.js`** — App-mode `list_issues` and `get_issue_details` share entry and claim data across board kinds. Projects use the REST Projects API with the board filter as `q`. `issue-board.js` reads repository issues, their Status schema, and updates their Status. `rest-pages.js` follows conditional REST pages. `claims.js` reads claim markers (`<!-- pro-claim {...} -->`, App-written only, lowest comment ID wins). The two MCP claim tools use the same comment reads and ownership rules to write and withdraw claims
 - **`lane-server.js`** — the loopback lane endpoint devctl sends its GitHub requests to; **`callers.js`** — the OIDC check over HTTP: the calling organization comes only from a verified token for pro's audience (Dex: `aud` pro's client `pro`, `azp` one of the organization's principal clients, mapped to it by configuration, and `sub` that client's own), and must match `PRO_APP_ORGANIZATION`
 - Tests run against `fake-github.test.js`, a fake GitHub with conditional answers; no test uses a person's token or writes to GitHub
 
 ### Domain Layer (`src/lib/`)
 
-- **`project.js`** — Board registry (board name → project ID, number, name and owner; the built-in boards plus the ones `parseExtraBoards` reads from `PRO_EXTRA_BOARDS` when the module loads), all GraphQL queries and mutations
+- **`project.js`** — Board registry for the built-in boards and the entries `parseExtraBoards` reads from `PRO_EXTRA_BOARDS` at startup. Defines the Projects V2 queries and mutations
 - **`items.js`** — Issue listing with server-side filtering (`fieldTerm` turns a `filters`/`exclude` entry of any field type into a Projects query term; a full read walks item ids and reads them by id in parallel, `readItemsInParallel`), issue detail fetching, field updates, and `resolveItemIssues` — the single batched item→issue resolution helper (issue node ID, owner/repo/number, repo visibility) used by every tool that only needs the issue ref (close/reopen, labels, timeline, comments); and `resolveBoardItem`, which resolves one item by its project item ID and checks its board before a board write (update_issue_field, archive_item), naming a missing or misplaced item
 - **`fields.js`** — Field discovery and fuzzy matching (case-insensitive, emoji/special char normalization)
 - **`api.js`** — Authenticated GraphQL client with cursor-based pagination: `fetchBounded` reads only as many pages as a limit needs (each page sized to what is still missing) and hands back the cursor to continue; `fetchPaginated` reads them all
@@ -118,7 +118,7 @@ App mode (`docs/app-mode.md`): pro reads as the installation's workspace GitHub 
 
 - **Generic field filtering**: No hardcoded field names. LLMs read the board's schema resource to discover fields, then pass field name/value pairs under list_issues' `filters` map, the only place for them (`exclude` negates them).
 - **GraphQL variable names**: `@octokit/graphql` refuses variables named like its request options (`url`, `query`, `method`, `headers`, `request`, `baseUrl`, `mediaType`, `operationName`). The unit tests mock the client, so `src/lib/graphql-variables.test.js` reads the sources instead: every operation's declared `$variables` and the object literal passed to every `graphQLWithAuth`, `fetchBounded` and `fetchPaginated` call. Pass variables as an object literal so it can read them.
-- **Board registry pattern**: `resolveBoardId()` maps board names ("roadmap", "customer", and the keys of `PRO_EXTRA_BOARDS`) to GitHub project node IDs. Tool schemas take their `board` enum from `BOARD_NAMES`, never a literal list. A short repository name resolves to the board's `owner` (`resolveBoardOwner()`), `giantswarm` on the built-in boards.
+- **Board registry pattern**: `resolveBoardId()` maps Projects V2 board names to GitHub project node IDs. Tool schemas take their `board` enum from `BOARD_NAMES`, never a literal list. A short repository name resolves to the board's `owner` (`resolveBoardOwner()`), `giantswarm` on the built-in boards.
 - **Dual transport**: stdio for local clients, HTTP for remote deployment — same server code.
 - **Four auth modes**: `GITHUB_API_TOKEN` env var for stdio/local use; OAuth 2.1 via GitHub for HTTP transport (when `GITHUB_OAUTH_CLIENT_ID` is set); bearer-only for HTTP transport (`OAUTH_BEARER_ONLY=true`: GitHub tokens obtained elsewhere are verified and used per request, no authorization server); App mode (`PRO_APP_ID`: the workspace GitHub App through `src/lib/github-app/`, the calling organization only from a verified token for pro's audience, never a person's token). Per-request tokens are threaded through the entire call chain. `createGitHubTokenVerifier` (provider.js) is the shared verifier: scoped tokens must cover `repo`, `project`, `read:org`; GitHub App / fine-grained tokens carry no scopes header and are accepted, GitHub enforcing their permissions per call. With `GITHUB_APP_SLUG` the verifier accepts only user access tokens of that GitHub App (pro's own `giantswarm-pro`, pinned in muster), so no write goes through another App's token.
 - **Public repo safety**: Creating issues in `giantswarm/roadmap` (public) requires explicit `confirmPublicSafe=true`. Posting a comment via `close_issue`/`reopen_issue` on an issue in any public repository requires the same `confirmPublicSafe=true` guard; the close/reopen state change itself is ungated.
@@ -127,7 +127,7 @@ App mode (`docs/app-mode.md`): pro reads as the installation's workspace GitHub 
 
 - `GITHUB_API_TOKEN` (required for stdio, optional fallback for HTTP) — PAT with `project:write` and `repo:write` scopes
 - `HTTP_PORT` (optional, default 8080) — for HTTP transport
-- `PRO_EXTRA_BOARDS` (optional) — JSON object of board key → `{ id, number, owner, name }`: boards served next to the built-in ones. Read once at start; an invalid value fails the start. See `docs/extra-boards.md`.
+- `PRO_EXTRA_BOARDS` (optional) — JSON object keyed by board name. Projects V2 entries take `id`, `number` and `owner`. App-mode repository issue boards take `kind: "issues"`, `owner` and optional `repositories`, `signal` and `labels`. Both accept a display `name`. An invalid value fails startup. See `docs/extra-boards.md`.
 - `PRO_APP_ID`, `PRO_APP_PRIVATE_KEY_FILE`, `PRO_APP_OWNER`, `PRO_APP_ORGANIZATION` (App mode), `PRO_APP_CALLER_ISSUER` / `_AUDIENCE` / `_CLIENTS` (App mode over HTTP), `GITHUB_API_URL`, `PRO_REST_POINTS_PER_MINUTE`, `PRO_GRAPHQL_POINTS_PER_MINUTE`, `PRO_CACHE_MB`, `PRO_LANE_ADDRESS`, `PRO_WRITES` — see `docs/app-mode.md`.
 - `GITHUB_OAUTH_CLIENT_ID` (optional) — GitHub OAuth App client ID. Enables OAuth 2.1 on HTTP transport.
 - `GITHUB_OAUTH_CLIENT_SECRET` (required when OAuth enabled) — GitHub OAuth App client secret

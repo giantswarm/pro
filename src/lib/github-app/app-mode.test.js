@@ -13,7 +13,14 @@ import { join } from 'node:path';
 import { FakeGitHub, appKeyPair } from './fake-github.test.js';
 
 // An extra board on a user account, read when the modules load.
-process.env.PRO_EXTRA_BOARDS = JSON.stringify({ mine: { id: 'PVT_userboard', number: 5, owner: 'octocat', name: 'My Board' } });
+process.env.PRO_APP_ID = '41';
+process.env.PRO_EXTRA_BOARDS = JSON.stringify({
+  mine: { id: 'PVT_userboard', number: 5, owner: 'octocat', name: 'My Board' },
+  labels: { kind: 'issues', owner: 'user-a', labels: { 'Up Next': 'up-next', Waiting: 'on-hold' } },
+  statuses: { kind: 'issues', owner: 'user-a', repositories: ['repo-a', 'repo-b'], signal: 'status' },
+  unreadable: { kind: 'issues', owner: 'user-a', repositories: ['repo-a', 'repo-x'] },
+  uninstalled: { kind: 'issues', owner: 'user-z' }
+});
 delete process.env.GITHUB_API_TOKEN;
 
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -674,5 +681,206 @@ describe('appModeConfigFromEnv', () => {
     const config = appModeConfigFromEnv({ PRO_APP_ID: '1', PRO_APP_PRIVATE_KEY_FILE: '/k', PRO_APP_OWNER: 'o', PRO_APP_ORGANIZATION: 'org', PRO_REST_POINTS_PER_MINUTE: '450' });
     assert.strictEqual(config.restPointsPerMinute, 450);
     assert.strictEqual(config.writes, false);
+  });
+});
+
+describe('repository issue boards', () => {
+  const owner = 'user-a';
+  const firstRef = 'user-a/repo-a#1';
+  let first, second;
+  const status = (id, name, key) => ({ id, name, category: { key } });
+
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'pro-issues-'));
+    github = await new FakeGitHub().start();
+    await app(61, 'repo-app');
+    github.install({ appId: 61, id: 6101, account: owner, type: 'User', repositories: ['repo-a', 'repo-b'] });
+    github.install({ appId: 61, id: 6102, account: 'org-a', repositories: ['repo-c'] });
+    github.maxPageSize = 1;
+    github.planningStatuses.set('user-a/repo-a', [status('a1', 'Backlog', 'backlog'), status('a2', 'Todo', 'planned')]);
+    github.planningStatuses.set('user-a/repo-b', [status('b1', 'Todo', 'planned'), status('b2', 'Review', 'started')]);
+  });
+
+  beforeEach(() => {
+    github.requests = [];
+    github.issues.clear();
+    github.comments.clear();
+    const ready = { status: github.planningStatuses.get('user-a/repo-a')[1],
+      labels: [{ name: 'Up-Next' }, { name: 'bug' }], assignees: [{ login: 'user-b' }, { login: 'user-a' }] };
+    first = github.addIssue(firstRef, { ...ready, parent_issue_url: `${github.url}/repos/user-a/repo-a/issues/2`,
+      issue_dependencies_summary: { blocked_by: 1, blocking: 0 } });
+    github.addComment(firstRef, { body: '<!-- pro-claim {"installation":6101,"organization":"org-a"} -->',
+      user: { login: 'repo-app[bot]', type: 'Bot' }, appId: 61 });
+    github.addIssue('user-a/repo-a#2', { labels: [{ name: 'on-hold' }], assignees: [{ login: 'user-b' }] });
+    github.blockedBy.set(firstRef, ['user-a/repo-a#2']);
+    github.addIssue('user-a/repo-a#3', { ...ready, pull_request: {} });
+    github.addIssue('user-a/repo-a#4', { ...ready, state: 'closed' });
+    second = github.addIssue('user-a/repo-b#1', { ...ready, status: github.planningStatuses.get('user-a/repo-b')[0] });
+    github.addIssue('user-a/repo-b#2');
+    github.addIssue('user-a/repo-c#1', ready);
+  });
+
+  after(async () => {
+    await github.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const clientFor = (writes, homeOwner = owner) => connect(new AppMode(
+    appModeConfigFromEnv({ PRO_APP_ID: '61', PRO_APP_PRIVATE_KEY_FILE: apps['repo-app'].keyFile,
+      PRO_APP_OWNER: homeOwner, PRO_APP_ORGANIZATION: 'org-a', GITHUB_API_URL: github.url, PRO_WRITES: writes })
+  ));
+  const call = (client, name, board, args = {}) => client.callTool({ name, arguments: { board, ...args } });
+  const ok = result => {
+    assert.ok(!result.isError, result.content[0].text);
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+
+  for (const [board, option] of [['labels', 'Up Next'], ['statuses', 'Todo']]) {
+    it(`lists ${board} with conditional pages, local filters and the issue entry shape`, async () => {
+      // Discovery must use the board owner's token even if the home owner differs.
+      const client = await clientFor(undefined, 'org-a');
+      const args = { filters: { Status: `${option} ➡️`, labels: 'bug', assignee: 'user-a' } };
+      const list = async args => ok(await call(client, 'list_issues', board, args));
+      const result = await list(args);
+      assert.deepStrictEqual(result.issues.map(i => i.id), [first.node_id, second.node_id]);
+      const entry = result.issues[0];
+      assert.strictEqual(entry.itemId, first.node_id);
+      assert.strictEqual(entry.status, option);
+      assert.deepStrictEqual(entry.priority, { name: '', index: 0 });
+      assert.deepStrictEqual(entry.fields, {});
+      assert.strictEqual(entry.claim.ours, true);
+      const pages = github.requestsTo(/\/issues$/);
+      assert.ok(pages.length > 2, 'more than one page per repository');
+      assert.ok(!github.requestsTo(/\/graphql|\/search|projectsV2/).length);
+      for (const page of pages) {
+        const params = new URLSearchParams(page.search);
+        assert.strictEqual(params.get('status'), null);
+        assert.deepStrictEqual(new Set(params.get('labels').split(',')), new Set(board === 'labels' ? ['up-next', 'bug'] : ['bug']));
+      }
+      const discovery = github.requestsTo(/\/installation\/repositories$/);
+      assert.strictEqual(discovery.length, board === 'labels' ? 2 : 0);
+      assert.ok(discovery.every(r => r.installation === 6101));
+
+      const budget = { ...github.budget.get(6101) };
+      github.requests = [];
+      assert.deepStrictEqual(await list(args), result);
+      assert.strictEqual(github.requests.length, pages.length + discovery.length);
+      assert.ok(github.requests.every(r => r.ifNoneMatch && r.status === 304));
+      assert.deepStrictEqual(github.budget.get(6101), budget, 'zero additional primary points');
+
+      const closed = await list({ filters: { state: 'closed', Status: option } });
+      assert.deepStrictEqual(closed.issues.map(i => [i.number, i.state]), [[4, 'CLOSED']]);
+      assert.strictEqual((await list({ exclude: { Status: option } })).count, 2);
+      assert.strictEqual((await list({ exclude: { assignee: 'user-a' } })).count, 2);
+      assert.strictEqual((await list({ exclude: { labels: 'bug' } })).count, 2);
+      assert.strictEqual((await list({ filters: { state: 'all' }, exclude: { state: 'open' } })).count, 1);
+      assert.strictEqual((await list({ filters: { assignee: 'user-b' } })).count, 3);
+      assert.deepStrictEqual((await list({ filters: { labels: 'on-hold' } })).issues.map(i => i.number), [2]);
+      const unset = await list({ filters: { Status: '' } });
+      assert.ok(unset.issues.every(i => i.status === ''));
+      assert.ok(unset.issues.some(i => i.repo === 'user-a/repo-b' && i.number === 2));
+      const page = await list({ ...args, limit: 1 });
+      assert.ok(page.truncated);
+      assert.deepStrictEqual((await list({ ...args, limit: 1, cursor: page.nextCursor })).issues, [result.issues[1]]);
+      for (const map of ['filters', 'exclude']) {
+        const bad = await call(client, 'list_issues', board, { [map]: { Team: 'a' } });
+        assert.match(bad.content[0].text, /Team.*Status, state, assignee and labels/);
+      }
+    });
+
+    it(`reads ${board} details by URL and node ID, including parent, blockers and claim`, async () => {
+      const client = await clientFor(undefined, 'org-a');
+      for (const ref of [{ issueUrl: first.html_url }, { itemId: first.node_id }]) {
+        const details = ok(await call(client, 'get_issue_details', board, ref));
+        assert.strictEqual(details.itemId, first.node_id);
+        assert.strictEqual(details.status, option);
+        assert.strictEqual(details.claim.ours, true);
+        assert.strictEqual(details.parent.issue, 'https://github.com/user-a/repo-a/issues/2');
+        assert.deepStrictEqual(details.openBlockedBy.map(i => i.issue), [details.parent.issue]);
+      }
+      assert.deepStrictEqual(github.requestsTo(/\/graphql$/).map(r => r.installation), [6101]);
+      assert.ok(github.requests.every(r => !r.path.includes('projectsV2') && !r.body.includes('projectItems')));
+    });
+
+    it(`refuses a Status write on ${board} before any request when writes are off`, async () => {
+      const client = await clientFor();
+      const result = await call(client, 'update_issue_field', board, { issueUrl: firstRef, fieldName: 'Status', value: option });
+      assert.match(result.content[0].text, /Writes are off/);
+      assert.strictEqual(github.requests.length, 0);
+    });
+  }
+
+  it('serves the ordered options in the schema resource and tool, caching statuses per repository', async () => {
+    const client = await clientFor(undefined, 'org-a');
+    for (const [board, options] of [
+      ['labels', [{ name: 'Up Next', label: 'up-next' }, { name: 'Waiting', label: 'on-hold' }]],
+      ['statuses', [{ name: 'Backlog', category: 'backlog' }, { name: 'Todo', category: 'planned' }, { name: 'Review', category: 'started' }]]
+    ]) {
+      const schema = ok(await call(client, 'get_board_schema', board));
+      assert.deepStrictEqual(schema.fields, [{ name: 'Status', type: 'singleSelect', options }]);
+      const before = github.requests.length;
+      const resource = await client.readResource({ uri: `${board}://schema` });
+      assert.deepStrictEqual(JSON.parse(resource.contents[0].text).fields, { Status: options });
+      assert.strictEqual(github.requests.length, before);
+    }
+    assert.deepStrictEqual(github.requestsTo(/\/graphql$/).map(r => r.installation), [6101, 6101, 6101, 6101], 'statuses read as the board owner\'s installation');
+    assert.ok(!(await client.listResources()).resources.some(r => r.uri === 'statuses://overview'));
+  });
+
+  it('adds the chosen label, removes other mapped labels and clears only mapped labels', async () => {
+    const client = await clientFor('true');
+    const update = async value => ok(await call(client, 'update_issue_field', 'labels', { itemId: first.node_id, fieldName: 'Status', value }));
+    assert.strictEqual((await update('Waiting')).value, 'Waiting');
+    assert.deepStrictEqual(first.labels.map(l => l.name), ['bug', 'on-hold']);
+    assert.strictEqual((await update('')).cleared, true);
+    assert.deepStrictEqual(first.labels.map(l => l.name), ['bug']);
+    assert.strictEqual(github.requestsTo(/^POST .*\/labels$/).length, 1);
+    assert.strictEqual(github.requestsTo(/^DELETE .*\/labels\//).length, 2);
+  });
+
+  it('serializes concurrent label updates to an issue named by URL and ID', async () => {
+    const client = await clientFor('true');
+    const set = (value, ref) => call(client, 'update_issue_field', 'labels', { ...ref, fieldName: 'Status', value });
+    const issue = github.issues.get('user-a/repo-b#2');
+    issue.labels.push({ name: 'bug' });
+    const updates = await Promise.all([set('Up Next', { itemId: issue.node_id }), set('Waiting', { issueUrl: issue.html_url })]);
+    updates.forEach(ok);
+    assert.strictEqual(issue.labels.length, 2);
+    assert.ok(issue.labels.some(label => label.name === 'bug'));
+    assert.ok(issue.labels.some(label => ['up-next', 'on-hold'].includes(label.name)));
+  });
+
+  it('uses the target repository status ID and refuses a status from another repository', async () => {
+    const client = await clientFor('true');
+    ok(await call(client, 'update_issue_field', 'statuses', { issueUrl: second.html_url, fieldName: 'Status', value: 'Todo ➡️' }));
+    const mutations = github.requests.filter(r => r.body.includes('setIssueStatus'));
+    assert.deepStrictEqual(mutations.map(r => JSON.parse(r.body).variables), [{ issueId: second.node_id, statusId: 'b1' }]);
+    const bad = await call(client, 'update_issue_field', 'statuses', { issueUrl: firstRef, fieldName: 'Status', value: 'Review' });
+    assert.match(bad.content[0].text, /Unknown Status 'Review'.*repo-a/);
+    for (const board of ['labels', 'statuses']) {
+      const outside = await call(client, 'update_issue_field', board, { issueUrl: 'user-a/repo-c#1', fieldName: 'Status', value: 'Todo' });
+      assert.match(outside.content[0].text, /outside repository issue board/);
+    }
+  });
+
+  it('refuses a list visibly when a repository is unreadable or the owner has no installation', async () => {
+    const client = await clientFor(undefined);
+    const unreadable = await call(client, 'list_issues', 'unreadable', { filters: { Status: 'Up Next' } });
+    assert.strictEqual(unreadable.isError, true);
+    assert.match(unreadable.content[0].text, /Reading issues of user-a\/repo-x: HTTP 404/);
+    const uninstalled = await call(client, 'list_issues', 'uninstalled', { filters: { Status: 'Up Next' } });
+    assert.strictEqual(uninstalled.isError, true);
+    assert.match(uninstalled.content[0].text, /not installed on user-z/);
+    assert.ok(!github.requestsTo(/\/installation\/repositories|\/repos\/user-z\//).length, 'no repository read for an account without an installation');
+  });
+
+  it('refuses unsupported tools and field updates on repository issue boards', async () => {
+    const client = await clientFor('true');
+    for (const tool of tools.filter(t => !['list_issues', 'get_issue_details', 'get_board_schema'].includes(t.name))) {
+      const result = await call(client, tool.name, 'labels', { fieldName: 'Priority' });
+      assert.strictEqual(result.isError, true);
+      assert.match(result.content[0].text, /kind "issues"/);
+    }
+    assert.strictEqual(github.requests.length, 0);
   });
 });

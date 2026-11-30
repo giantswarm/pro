@@ -11,6 +11,9 @@ import { BOARDS, DEFAULT_BOARD, resolveBoardId } from '../project.js';
 import { buildProjectQuery } from '../items.js';
 import { parseIssueRef } from '../rest-api.js';
 import { graphQLWithAuth } from '../api.js';
+export { GitHubReadError } from './rest-pages.js';
+import { getJSON, getPages, getPagesLastFirst, nextLink, readIssue } from './rest-pages.js';
+import { listRepositoryIssues, readBoardIssue, repositoryIssueFields } from './issue-board.js';
 import { claimOf } from './claims.js';
 
 /** list_issues' default limit, as in person mode. */
@@ -21,20 +24,6 @@ const MAX_FIELD_IDS = 50;
 /** How long a board's field list is used without asking GitHub again. */
 const FIELDS_TTL_MS = 5 * 60_000;
 const MAX_INDEX_ENTRIES = 20_000;
-
-/** A GitHub answer the read cannot use. */
-export class GitHubReadError extends Error {
-  constructor(what, response) {
-    let message = '';
-    try {
-      message = JSON.parse(response.body.toString('utf8')).message ?? '';
-    } catch {
-      // not JSON: keep the status alone
-    }
-    super(`${what}: HTTP ${response.status}${message ? ` ${message}` : ''}`);
-    this.status = response.status;
-  }
-}
 
 const ISSUE_BOARD_ITEMS_QUERY = `
   query($issueUrl: URI!) {
@@ -64,43 +53,6 @@ function text(value) {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return String(value);
   return value.raw ?? value.text ?? value.name ?? '';
-}
-
-async function getJSON(credential, path, what, { allow404 = false } = {}) {
-  const url = /^https?:/.test(path) ? path : `${credential.baseUrl}${path}`;
-  const response = await credential.send({ url });
-  if (allow404 && response.status === 404) return null;
-  if (response.status !== 200) throw new GitHubReadError(what, response);
-  return { data: JSON.parse(response.body.toString('utf8')), headers: response.headers };
-}
-
-/** The URL of a Link header's rel="next", if any. */
-function nextLink(link) {
-  return /<([^>]+)>;\s*rel="next"/.exec(link || '')?.[1] ?? null;
-}
-
-/** The URL of a Link header's rel="last", if any. */
-function lastLink(link) {
-  return /<([^>]+)>;\s*rel="last"/.exec(link || '')?.[1] ?? null;
-}
-
-async function getList(credential, url, what) {
-  const { data, headers } = await getJSON(credential, url, what);
-  if (!Array.isArray(data)) throw new Error(`${what}: expected a list`);
-  return { data, link: headers.link };
-}
-
-async function getPages(credential, path, what) {
-  const items = [];
-  const seen = new Set();
-  for (let url = path; url;) {
-    if (seen.has(url)) throw new Error(`${what}: GitHub's pagination repeats a page`);
-    seen.add(url);
-    const page = await getList(credential, url, what);
-    items.push(...page.data);
-    url = nextLink(page.link);
-  }
-  return items;
 }
 
 /** The REST path of a board: under /orgs or /users, by its owner's account type. */
@@ -239,30 +191,11 @@ function remember(map, key, value) {
   map.set(key, value);
 }
 
-/**
- * Read all comment pages through the repository owner's lane, in ID order.
- * GitHub numbers comment pages, so a comment deleted during the read moves
- * every later comment one place up. Read first to last, the comment that
- * moves onto an already read page is skipped. Read from the last page down,
- * then the first page again, it is read twice at worst.
- */
-export async function readIssueComments(credential, { owner, repo, issue_number }) {
-  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments?per_page=${PAGE_SIZE}`;
-  const what = `Reading the comments of ${owner}/${repo}#${issue_number}`;
-  const first = await getList(credential, path, what);
-  if (!nextLink(first.link)) return first.data;
-  const lastUrl = lastLink(first.link);
-  const last = lastUrl ? new URL(lastUrl) : null;
-  const pages = Number(last?.searchParams.get('page'));
-  if (!Number.isSafeInteger(pages) || pages < 2) throw new Error(`${what}: GitHub's pagination names no last page`);
-  const comments = new Map();
-  for (let page = pages; page >= 1; page--) {
-    last.searchParams.set('page', String(page));
-    // Page 1 again by its first URL, so an unchanged page answers from a 304.
-    const { data } = await getList(credential, page === 1 ? path : last.href, what);
-    for (const comment of data) comments.set(comment.id, comment);
-  }
-  return [...comments.values()].sort((a, b) => a.id - b.id);
+/** Read all comment pages through the repository owner's lane, in ID order. */
+export function readIssueComments(credential, { owner, repo, issue_number }) {
+  return getPagesLastFirst(credential,
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments?per_page=${PAGE_SIZE}`,
+    `Reading the comments of ${owner}/${repo}#${issue_number}`);
 }
 
 /**
@@ -290,13 +223,19 @@ async function claimFor(credential, issue) {
  */
 export async function listIssuesAsApp(args, credential) {
   const boardKey = args.board || DEFAULT_BOARD;
-  resolveBoardId(boardKey);
   const board = BOARDS[boardKey];
   const limit = args.limit ?? DEFAULT_LIST_LIMIT;
   if (!Number.isInteger(limit) || limit < 0) {
     return { error: `limit must be a whole number of items (default ${DEFAULT_LIST_LIMIT}; 0 for every matching item), got ${JSON.stringify(args.limit)}.` };
   }
 
+  if (board?.kind === 'issues') {
+    const { page, nextCursor } = await listRepositoryIssues(board, args, limit, credential);
+    const issues = await mapLimited(page, FOLLOW_UP_READS, issue =>
+      listEntry(credential, issue, issue.node_id, repositoryIssueFields(board, issue)));
+    return listResult(issues, 0, nextCursor);
+  }
+  resolveBoardId(boardKey);
   const base = await boardPath(credential, board);
   const fields = await boardFields(credential, boardKey, base);
   const built = buildProjectQuery({
@@ -346,44 +285,51 @@ export async function listIssuesAsApp(args, credential) {
   const appMode = credential.appMode;
   const issues = await mapLimited(entries, FOLLOW_UP_READS, async ({ item, values }) => {
     const issue = item.content;
-    const { repo, number } = issueParts(issue.html_url);
     remember(appMode.itemIndex, `${boardKey} ${issue.html_url.toLowerCase()}`, { id: item.id, nodeId: item.node_id });
-    const entry = {
-      issue: issue.html_url,
-      id: item.node_id,
-      itemId: item.node_id,
-      title: issue.title ?? '',
-      number,
-      url: issue.html_url,
-      repo,
-      state: String(issue.state || '').toUpperCase(),
-      closed: issue.state === 'closed',
-      status: values.status,
-      priority: values.priority,
-      assignee: firstAssignee(issue),
-      createdAt: issue.created_at ?? null,
-      // The later of the issue's and its board item's update: a moved
-      // Status changes the item, a comment or edit the issue.
-      updatedAt: laterOf(issue.updated_at, item.updated_at),
-      fields: values.fields,
-      claim: await claimFor(credential, issue)
-    };
-    if (issue.closed_at) entry.closedAt = issue.closed_at;
-    const assignees = (issue.assignees || []).map(user => user.login).filter(Boolean);
-    if (assignees.length) entry.assignees = assignees;
-    const labels = (issue.labels || []).map(label => (typeof label === 'string' ? label : label.name)).filter(Boolean);
-    if (labels.length) entry.labels = labels;
-    const deps = issue.issue_dependencies_summary;
-    if (deps?.blocked_by > 0) entry.openBlockedBy = deps.blocked_by;
-    if (deps?.blocking > 0) entry.openBlocking = deps.blocking;
-    return entry;
+    return listEntry(credential, issue, item.node_id, values, item.updated_at);
   });
+  return listResult(issues, hidden, truncated ? after : null);
+}
 
+async function listEntry(credential, issue, itemId, values, itemUpdatedAt) {
+  const { repo, number } = issueParts(issue.html_url);
+  const entry = {
+    issue: issue.html_url,
+    id: itemId,
+    itemId,
+    title: issue.title ?? '',
+    number,
+    url: issue.html_url,
+    repo,
+    state: String(issue.state || '').toUpperCase(),
+    closed: issue.state === 'closed',
+    status: values.status,
+    priority: values.priority,
+    assignee: firstAssignee(issue),
+    createdAt: issue.created_at ?? null,
+    // The later of the issue's and its board item's update: a moved
+    // Status changes the item, a comment or edit the issue.
+    updatedAt: laterOf(issue.updated_at, itemUpdatedAt),
+    fields: values.fields,
+    claim: await claimFor(credential, issue)
+  };
+  if (issue.closed_at) entry.closedAt = issue.closed_at;
+  const assignees = (issue.assignees || []).map(user => user.login).filter(Boolean);
+  if (assignees.length) entry.assignees = assignees;
+  const labels = (issue.labels || []).map(label => (typeof label === 'string' ? label : label.name)).filter(Boolean);
+  if (labels.length) entry.labels = labels;
+  const deps = issue.issue_dependencies_summary;
+  if (deps?.blocked_by > 0) entry.openBlockedBy = deps.blocked_by;
+  if (deps?.blocking > 0) entry.openBlocking = deps.blocking;
+  return entry;
+}
+
+function listResult(issues, hidden, nextCursor) {
   const value = {
     count: issues.length,
     hidden,
-    truncated,
-    ...(truncated ? { nextCursor: after } : {}),
+    truncated: Boolean(nextCursor),
+    ...(nextCursor ? { nextCursor } : {}),
     issues
   };
   return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value };
@@ -453,32 +399,26 @@ async function openBlockersOf(credential, issue, repo, number) {
  */
 export async function getIssueDetailsAsApp(args, credential) {
   const boardKey = args.board || DEFAULT_BOARD;
-  resolveBoardId(boardKey);
   const board = BOARDS[boardKey];
-  const issueUrl = args.issueUrl ?? (args.itemId ? await issueUrlOfItem(credential, args.itemId) : null);
-  if (!issueUrl) return { error: 'get_issue_details needs issueUrl (the issue\'s URL or owner/repo#number) or itemId (its board item ID).' };
-  const { owner, repo: name, issue_number: number } = parseIssueRef(issueUrl);
-  const repo = `${owner}/${name}`;
-
-  const found = await getJSON(credential, `/repos/${repo}/issues/${number}`, `Reading ${repo}#${number}`, { allow404: true });
-  if (!found) return { error: `${repo}#${number} does not exist or is not readable by the App.` };
-  const issue = found.data;
-  if (issue.pull_request) return { error: `${repo}#${number} is a pull request, not an issue.` };
-
-  const base = await boardPath(credential, board);
-  const fields = await boardFields(credential, boardKey, base);
+  const repositoryBoard = board?.kind === 'issues';
+  if (!repositoryBoard) resolveBoardId(boardKey);
+  const issue = repositoryBoard
+    ? await readBoardIssue(board, args, credential)
+    : await readIssue(credential, args.issueUrl ?? await issueUrlOfItem(credential, args.itemId));
+  const { repo, number } = issueParts(issue.html_url);
   const app = await credential.appMode.app.app();
-  const [item, parent, openBlockedBy, claim] = await Promise.all([
-    boardItemOf(credential, boardKey, base, fields, issue.html_url),
+  const [{ itemId, itemUpdatedAt, values }, parent, openBlockedBy, claim] = await Promise.all([
+    repositoryBoard
+      ? { itemId: issue.node_id, values: repositoryIssueFields(board, issue) }
+      : projectIssueFields(credential, boardKey, issue),
     parentOf(credential, issue, repo, number),
     openBlockersOf(credential, issue, repo, number),
     claimFor(credential, issue)
   ]);
-  const values = item ? itemFields(item, fields) : itemFields({ fields: [] }, fields);
 
   const value = {
     issue: issue.html_url,
-    itemId: item?.node_id ?? null,
+    itemId,
     board: boardKey,
     number,
     title: issue.title ?? '',
@@ -495,7 +435,7 @@ export async function getIssueDetailsAsApp(args, credential) {
     assignees: (issue.assignees || []).map(user => user.login).filter(Boolean),
     labels: (issue.labels || []).map(label => (typeof label === 'string' ? label : label.name)).filter(Boolean),
     createdAt: issue.created_at ?? null,
-    updatedAt: laterOf(issue.updated_at, item?.updated_at),
+    updatedAt: laterOf(issue.updated_at, itemUpdatedAt),
     status: values.status,
     priority: values.priority,
     fields: values.fields,
@@ -504,4 +444,12 @@ export async function getIssueDetailsAsApp(args, credential) {
     claim
   };
   return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value };
+}
+
+async function projectIssueFields(credential, boardKey, issue) {
+  const board = BOARDS[boardKey];
+  const base = await boardPath(credential, board);
+  const fields = await boardFields(credential, boardKey, base);
+  const item = await boardItemOf(credential, boardKey, base, fields, issue.html_url);
+  return { itemId: item?.node_id ?? null, itemUpdatedAt: item?.updated_at, values: itemFields(item ?? {}, fields) };
 }
