@@ -12,7 +12,7 @@ import { buildProjectQuery } from '../items.js';
 import { parseIssueRef } from '../rest-api.js';
 import { graphQLWithAuth } from '../api.js';
 export { GitHubReadError } from './rest-pages.js';
-import { getJSON, getPages, nextLink, readIssue } from './rest-pages.js';
+import { getJSON, getPages, getPagesLastFirst, nextLink, readIssue } from './rest-pages.js';
 import { listRepositoryIssues, readBoardIssue, repositoryIssueFields } from './issue-board.js';
 import { claimOf } from './claims.js';
 
@@ -191,6 +191,13 @@ function remember(map, key, value) {
   map.set(key, value);
 }
 
+/** Read all comment pages through the repository owner's lane, in ID order. */
+export function readIssueComments(credential, { owner, repo, issue_number }) {
+  return getPagesLastFirst(credential,
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issue_number}/comments?per_page=${PAGE_SIZE}`,
+    `Reading the comments of ${owner}/${repo}#${issue_number}`);
+}
+
 /**
  * The winning claim on an issue, read again only when its updatedAt or its
  * comment count changed since the last read: a claim or its withdrawal adds
@@ -202,9 +209,8 @@ async function claimFor(credential, issue) {
   const key = issue.html_url.toLowerCase();
   const cached = appMode.claimCache.get(key);
   if (cached && cached.updatedAt === issue.updated_at && cached.comments === issue.comments) return cached.claim;
-  const { repo, number } = issueParts(issue.html_url);
-  const comments = await getPages(credential, `/repos/${repo}/issues/${number}/comments?per_page=${PAGE_SIZE}`, `Reading the comments of ${repo}#${number}`);
-  const claim = claimOf(comments, await appMode.app.app());
+  const comments = await readIssueComments(credential, parseIssueRef(issue.html_url));
+  const claim = claimOf(comments, await appMode.app.app(), appMode.config.claimAppSlugs);
   remember(appMode.claimCache, key, { updatedAt: issue.updated_at, comments: issue.comments, claim });
   return claim;
 }

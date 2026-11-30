@@ -3,24 +3,25 @@
  *
  * A claim is a marker comment that a GitHub App writes on the issue:
  *
- *   <!-- pro-claim {"installation":12345678,"organization":"org-a","runner":"r1","host":"h1","key":"…"} -->
+ *   <!-- pro-claim {"installation":12345678,"organization":"org-a","runner":"r1","host":"h1"} -->
  *
- * The comment may hold text for people around the marker. Only a comment an
- * App wrote counts: a person's comment that copies a marker is ignored.
- * When several claims stand, the one with the lowest comment ID wins.
- * Writing and withdrawing claims (claim_issue, unclaim_issue) come later;
- * this module reads them.
+ * The workspace App's markers always count. Foreign markers must be from
+ * GitHub App bots other than GitHub Actions and match any configured slug list.
+ * The lowest comment ID wins. After posting, claim_issue waits for its own
+ * marker in the listing before deciding. Before reporting a loss, it deletes
+ * its visible claims, including leftovers. unclaim_issue withdraws every
+ * claim written by the workspace App.
  */
 
 const MARKER = /<!--\s*pro-claim\s+(\{[\s\S]*?\})\s*-->/;
 
 /**
- * The marker of one comment, or null when the comment holds none or no App
- * wrote it.
+ * Parse the marker payload of a bot comment. claimFrom checks the author's
+ * App identity before accepting it.
  * @param {Object} comment - A REST issue comment
  * @returns {Object|null}
  */
-export function parseClaimMarker(comment) {
+function parseClaimMarker(comment) {
   if (comment?.user?.type !== 'Bot' || typeof comment.body !== 'string') return null;
   const match = MARKER.exec(comment.body);
   if (!match) return null;
@@ -37,23 +38,19 @@ export function parseClaimMarker(comment) {
   return marker;
 }
 
-/**
- * The winning claim among an issue's comments.
- * @param {Object[]} comments - The issue's REST comments, any order
- * @param {{id: number, bot: string}} app - The workspace App
- * @returns {Object|null} null, or the claim: `ours` is true when the
- *   workspace App wrote it
- */
-export function claimOf(comments, app) {
-  const claims = comments
-    .map(comment => ({ comment, marker: parseClaimMarker(comment) }))
-    .filter(({ comment, marker }) => marker && Number.isSafeInteger(comment.id))
-    .sort((a, b) => a.comment.id - b.comment.id);
-  if (claims.length === 0) return null;
-  const { comment, marker } = claims[0];
-  const ours = comment.performed_via_github_app?.id !== undefined
-    ? comment.performed_via_github_app.id === app.id
-    : comment.user.login === app.bot;
+function claimFrom(comment, app, appSlugs) {
+  const marker = parseClaimMarker(comment);
+  if (!marker || !Number.isSafeInteger(comment.id)) return null;
+
+  const author = comment.performed_via_github_app;
+  const login = comment.user.login?.toLowerCase();
+  const ours = author?.id !== undefined ? author.id === app.id : login === app.bot.toLowerCase();
+  if (!ours) {
+    const botSlug = login?.endsWith('[bot]') ? login.slice(0, -5) : undefined;
+    const slug = author?.slug?.toLowerCase() ?? botSlug;
+    if ((!author && !botSlug) || login === 'github-actions[bot]' || slug === 'github-actions') return null;
+    if (appSlugs && !appSlugs.includes(slug)) return null;
+  }
   return {
     ours,
     installation: Number(marker.installation),
@@ -63,7 +60,22 @@ export function claimOf(comments, app) {
     by: comment.user.login,
     commentId: comment.id,
     commentUrl: comment.html_url ?? '',
-    createdAt: comment.created_at ?? null,
-    claims: claims.length
+    createdAt: comment.created_at ?? null
   };
+}
+
+/** All accepted claims in winner order, regardless of the order of the comments. */
+export function claimsOf(comments, app, appSlugs) {
+  return comments.map(comment => claimFrom(comment, app, appSlugs))
+    .filter(Boolean)
+    .sort((a, b) => a.commentId - b.commentId);
+}
+
+export function winningClaim(claims) {
+  return claims.length ? { ...claims[0], claims: claims.length } : null;
+}
+
+/** The winning claim among an issue's REST comments. */
+export function claimOf(comments, app, appSlugs) {
+  return winningClaim(claimsOf(comments, app, appSlugs));
 }

@@ -119,19 +119,35 @@ export class FakeGitHub {
     return item;
   }
 
-  addComment(ref, { body, user = { login: 'someone', type: 'User' }, appId } = {}) {
+  addComment(ref, { body, user = { login: 'someone', type: 'User' }, appId, id = this.nextCommentId++ } = {}) {
     const comment = {
-      id: this.nextCommentId++,
+      id,
       body,
       user,
       created_at: '2026-11-22T00:00:00Z',
-      html_url: `https://github.com/${ref.replace('#', '/issues/')}#issuecomment-${this.nextCommentId}`
+      html_url: `https://github.com/${ref.replace('#', '/issues/')}#issuecomment-${id}`
     };
-    if (appId !== undefined) comment.performed_via_github_app = { id: appId };
+    if (appId !== undefined) comment.performed_via_github_app = { id: appId, slug: this.apps.get(String(appId))?.slug };
     this.comments.get(ref).push(comment);
     const issue = this.issues.get(ref);
     issue.updated_at = new Date(Date.parse(issue.updated_at) + 60_000).toISOString();
     return comment;
+  }
+
+  /** One numbered page of an issue's comments, linking the next and the last page as GitHub does. */
+  commentPage(ref, url) {
+    const comments = this.comments.get(ref);
+    const page = Number(url.searchParams.get('page') || 1);
+    const size = Number(url.searchParams.get('per_page') || 30);
+    const body = comments.slice((page - 1) * size, page * size);
+    const pages = Math.ceil(comments.length / size);
+    if (page >= pages) return { body };
+    const to = number => {
+      const link = new URL(url);
+      link.searchParams.set('page', String(number));
+      return link.href;
+    };
+    return { body, link: `<${to(page + 1)}>; rel="next", <${to(pages)}>; rel="last"` };
   }
 
   /** Requests of one kind, for assertions. */
@@ -318,7 +334,33 @@ export class FakeGitHub {
       return send(200, issue.labels, limitHeaders());
     }
 
-    if (!['GET', 'HEAD'].includes(req.method)) return send(403, { message: 'Resource not accessible by integration' });
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      const denied = () => send(403, { message: 'Resource not accessible by integration' });
+      const installation = [...this.installations.values()].find(i => i.id === grant.installationId);
+      if (grant.permissions?.issues !== 'write' || !installation) return denied();
+      const post = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/.exec(url.pathname);
+      if (req.method === 'POST' && post && installation.account === post[1]) {
+        const ref = `${post[1]}/${post[2]}#${post[3]}`;
+        if (!this.issues.has(ref)) return send(404, { message: 'Not Found' });
+        const app = this.apps.get(installation.appId);
+        const comment = this.addComment(ref, {
+          body: JSON.parse(body).body, appId: app.id, user: { login: `${app.slug}[bot]`, type: 'Bot' }
+        });
+        return send(201, comment, limitHeaders());
+      }
+      const del = /^\/repos\/([^/]+)\/([^/]+)\/issues\/comments\/(\d+)$/.exec(url.pathname);
+      if (req.method === 'DELETE' && del && installation.account === del[1]) {
+        for (const [ref, comments] of this.comments) {
+          if (!ref.startsWith(`${del[1]}/${del[2]}#`)) continue;
+          const index = comments.findIndex(c => c.id === Number(del[3]));
+          if (index < 0) continue;
+          comments.splice(index, 1);
+          return send(204, undefined, limitHeaders());
+        }
+        return send(404, { message: 'Not Found' });
+      }
+      return denied();
+    }
 
     const answer = data => {
       const text = JSON.stringify(data.body);
@@ -395,7 +437,7 @@ export class FakeGitHub {
       const ref = `${issueMatch[1]}/${issueMatch[2]}#${issueMatch[3]}`;
       if (!this.issues.has(ref)) return send(404, { message: 'Not Found' });
       if (!issueMatch[4]) return answer({ body: this.issueContent(ref) });
-      if (issueMatch[4] === '/comments') return answer({ body: this.comments.get(ref) });
+      if (issueMatch[4] === '/comments') return answer(await this.commentPage(ref, url, grant.installationId));
       if (issueMatch[4] === '/parent') {
         const parentUrl = this.issues.get(ref).parent_issue_url;
         const parentRef = parentUrl?.replace(`${this.url}/repos/`, '').replace('/issues/', '#');

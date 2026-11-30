@@ -31,6 +31,7 @@ export class AppMode {
    * @param {string} config.privateKeyFile
    * @param {string} config.homeOwner - The account the workspace App and boards live on
    * @param {string} [config.organization] - The organization identified by the configured principal clients
+   * @param {string[]} [config.claimAppSlugs] - Accepted foreign claim App slugs, lowercase
    * @param {string} [config.apiUrl]
    * @param {boolean} [config.writes]
    * @param {number} [config.restPointsPerMinute]
@@ -250,6 +251,7 @@ export function appModeConfigFromEnv(env) {
     privateKeyFile: env.PRO_APP_PRIVATE_KEY_FILE,
     homeOwner: env.PRO_APP_OWNER,
     organization: env.PRO_APP_ORGANIZATION,
+    claimAppSlugs: env.PRO_CLAIM_APP_SLUGS?.split(',').map(slug => slug.trim().toLowerCase()).filter(Boolean),
     apiUrl: env.GITHUB_API_URL || DEFAULT_API_URL,
     writes: env.PRO_WRITES === 'true',
     restPointsPerMinute: number('PRO_REST_POINTS_PER_MINUTE', DEFAULT_REST_POINTS_PER_MINUTE),
