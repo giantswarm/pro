@@ -32,3 +32,50 @@ tests:
           content:
             name: PRO_APP_CALLER_AUDIENCE
             value: custom-pro
+  - it: reads no board with a board token by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: PRO_BOARD_TOKEN_BOARD
+      - notContains:
+          path: spec.template.spec.volumes
+          any: true
+          content:
+            name: board-token
+  - it: mounts the board token from its Secret into pro's container only
+    set:
+      app.boardToken.board: users/example/projects/1
+      extraContainers:
+        - name: devctl
+          image: devctl:test
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PRO_BOARD_TOKEN_BOARD
+            value: users/example/projects/1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PRO_BOARD_TOKEN_FILE
+            value: /etc/pro/board-token/token
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: board-token
+            mountPath: /etc/pro/board-token
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: board-token
+            secret:
+              secretName: pro-board-token
+              defaultMode: 0440
+              items:
+                - key: token
+                  path: token
+      - isNull:
+          path: spec.template.spec.containers[1].volumeMounts

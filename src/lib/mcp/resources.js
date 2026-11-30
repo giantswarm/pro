@@ -10,6 +10,7 @@
  */
 
 import { issueBoardOptions } from '../github-app/issue-board.js';
+import { boardTokenOf, tokenBoardFields } from '../github-app/reads.js';
 import { listFields } from '../fields.js';
 import { fetchPaginated } from '../api.js';
 import { BOARDS, BOARD_NAMES, LIST_ITEMS_OVERVIEW_QUERY } from '../project.js';
@@ -81,7 +82,7 @@ async function getSchemaResource(boardKey, token) {
         text: JSON.stringify({ fields: { Status: options }, issueFilters: ['state', 'assignee', 'labels'] }) }] };
     }
 
-    const fields = await listFields(board.id, token);
+    const fields = boardTokenOf(token, boardKey) ? await tokenBoardFields(token, boardKey) : await listFields(board.id, token);
 
     // Categorise fields with enumerable options (skip types without option values)
     const selectFields = {};
@@ -331,6 +332,7 @@ export async function readResource(uri, extra) {
 
     if (resourceType === 'overview') {
       if (BOARDS[boardKey].kind === 'issues') throw new Error(`Overview is unavailable on repository issue board '${boardKey}'`);
+      if (boardTokenOf(token, boardKey)) throw new Error(`Overview is unavailable on board '${boardKey}': App mode reads it with a board token, which reads only its fields and items`);
       return await getOverviewResource(boardKey, token);
     }
 

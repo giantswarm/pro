@@ -11,6 +11,27 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "boardToken": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "board": {
+                            "type": "string"
+                        },
+                        "secret": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "key": {
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                },
                 "callers": {
                     "type": "object",
                     "additionalProperties": false,

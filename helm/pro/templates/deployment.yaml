@@ -79,6 +79,12 @@ spec:
             - name: PRO_LANE_ADDRESS
               value: {{ .laneAddress | quote }}
             {{- end }}
+            {{- if .boardToken.board }}
+            - name: PRO_BOARD_TOKEN_BOARD
+              value: {{ .boardToken.board | quote }}
+            - name: PRO_BOARD_TOKEN_FILE
+              value: /etc/pro/board-token/{{ required "app.boardToken.secret.key is required with app.boardToken.board" .boardToken.secret.key }}
+            {{- end }}
             {{- end }}
             {{- range .Values.env }}
             {{- if ne .name "GITHUB_API_TOKEN" }}
@@ -117,6 +123,11 @@ spec:
             - name: app-private-key
               mountPath: /etc/pro/app
               readOnly: true
+            {{- if .Values.app.boardToken.board }}
+            - name: board-token
+              mountPath: /etc/pro/board-token
+              readOnly: true
+            {{- end }}
           {{- end }}
         {{- with .Values.extraContainers }}
         {{- toYaml . | nindent 8 }}
@@ -131,6 +142,18 @@ spec:
             items:
               - key: {{ .Values.app.privateKeySecret.key }}
                 path: {{ .Values.app.privateKeySecret.key }}
+        {{- with .Values.app.boardToken }}
+        {{- if .board }}
+        # The board token of the one board owned by a user account: only pro's container mounts it.
+        - name: board-token
+          secret:
+            secretName: {{ required "app.boardToken.secret.name is required with app.boardToken.board" .secret.name }}
+            defaultMode: 0440
+            items:
+              - key: {{ .secret.key }}
+                path: {{ .secret.key }}
+        {{- end }}
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

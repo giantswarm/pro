@@ -105,6 +105,11 @@ export function createMCPServer({ appMode } = {}) {
           throw new Error(`Repository issue board '${args.board}' (kind "issues") supports updating only Status, got '${args.fieldName}'`);
         }
       }
+      if (appMode?.boardToken && appMode.boardToken.boardKey === args?.board) {
+        // The board token reads the board's fields and items, and nothing else.
+        const supported = ['list_issues', 'get_issue_details', 'get_board_schema'];
+        if (!supported.includes(name)) throw new Error(`${name} is unavailable on board '${args.board}': App mode reads it with a board token, which reads only its fields and items`);
+      }
       // Every call is checked against the tool's declared inputSchema, so no
       // handler runs with a missing, unknown or mistyped argument.
       const validated = validateToolArguments(toolsByName.get(name), args);

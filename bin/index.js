@@ -52,6 +52,16 @@ if (process.argv.includes('--self-update')) {
   const appMode = appModeConfig ? new AppMode(appModeConfig) : undefined;
   if (appMode) {
     logger.info(`App mode: acting as GitHub App ${appModeConfig.appId} on ${appModeConfig.homeOwner}, writes ${appMode.writes ? 'on' : 'off'}`);
+    if (appMode.boardToken) {
+      // The token's scopes and the board's owner are checked before pro serves anything.
+      try {
+        await appMode.boardToken.ready();
+      } catch (error) {
+        logger.error(`Board token: ${error.message}`);
+        process.exit(1);
+      }
+      logger.info(`App mode: reading board '${appMode.boardToken.boardKey}' (${appMode.boardToken.board}) with the board token`);
+    }
     if (appModeConfig.laneAddress) {
       startLaneServer(appMode, appModeConfig.laneAddress).catch(error => {
         logger.error(`Failed to start the GitHub lane endpoint: ${error.message}`);

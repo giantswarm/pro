@@ -255,16 +255,16 @@ describe('App mode', () => {
     assert.strictEqual(laneB.state().pausedForMs, 0);
   });
 
-  it('reads a board on a user account under /users', async () => {
-    const mine = github.addBoard({ owner: 'octocat', number: 5, nodeId: 'PVT_userboard', fields: FIELDS });
+  it('asks for a board on a user account under /users, which GitHub refuses an App', async () => {
+    const mine = github.addBoard({ owner: 'octocat', number: 5, nodeId: 'PVT_userboard', fields: FIELDS, ownerType: 'User', ownerId: 583231 });
     github.addIssue('octocat/notes#1');
     github.addItem(mine, 'octocat/notes#1', { Status: 'Backlog 📦' });
     const client = await connect(appModeFor('org-a-app'));
     const result = await client.callTool({ name: 'list_issues', arguments: { board: 'mine' } });
-    assert.strictEqual(result.isError, undefined, result.content?.[0]?.text);
-    assert.strictEqual(result.structuredContent.count, 1);
+    assert.strictEqual(result.isError, true);
+    assert.match(result.content[0].text, /HTTP 403 Resource not accessible by integration/);
     const reads = github.requestsTo(/projectsV2/);
-    assert.ok(reads.every(r => r.path.startsWith('/users/octocat/projectsV2/5') && r.installation === 4102));
+    assert.ok(reads.length > 0 && reads.every(r => r.path.startsWith('/users/octocat/projectsV2/5') && r.installation === 4102));
   });
 });
 

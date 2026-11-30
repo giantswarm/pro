@@ -6,6 +6,7 @@
  */
 
 import { issueBoardOptions } from '../github-app/issue-board.js';
+import { boardTokenOf, tokenBoardFields } from '../github-app/reads.js';
 import { listFields } from '../fields.js';
 import { graphQLWithAuth, withPartialData } from '../api.js';
 import { resolveBoardId, BOARDS, BOARD_NAMES, BOARD_NAMES_TEXT, DEFAULT_BOARD } from '../project.js';
@@ -61,9 +62,14 @@ export async function handleGetBoardSchema(args, extra) {
     const token = extractToken(extra);
     const board = (args.board || DEFAULT_BOARD).toLowerCase();
     logger.info('MCP: Describing board schema', { board });
-    const fields = BOARDS[board]?.kind === 'issues'
-      ? [{ name: 'Status', type: 'singleSelect', options: await issueBoardOptions(BOARDS[board], token) }]
-      : (await listFields(resolveBoardId(board), token)).map(describeField);
+    let fields;
+    if (BOARDS[board]?.kind === 'issues') {
+      fields = [{ name: 'Status', type: 'singleSelect', options: await issueBoardOptions(BOARDS[board], token) }];
+    } else if (boardTokenOf(token, board)) {
+      fields = (await tokenBoardFields(token, board)).map(describeField);
+    } else {
+      fields = (await listFields(resolveBoardId(board), token)).map(describeField);
+    }
 
     return {
       content: [{

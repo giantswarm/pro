@@ -18,6 +18,7 @@
 
 import { ResponseCache } from './cache.js';
 import { systemClock } from './clock.js';
+import { logger } from '../logger.js';
 
 /** Priority classes, highest first. */
 export const PRIORITIES = Object.freeze(['merge', 'write', 'continuing', 'starting', 'metrics']);
@@ -123,17 +124,26 @@ export class Lane {
    * @param {number} [options.cacheBytes] - Bound of the conditional cache
    * @param {Object} [options.clock] - { now(), sleep(ms, signal) }, for tests
    * @param {Function} [options.fetch] - The HTTP client, for tests
+   * @param {string} [options.name] - What messages call the lane's credential, default "installation <id>"
+   * @param {Object} [options.guard] - Narrows a credential that isn't an installation's (board-token.js):
+   *   - refusal(method, path, params): why this request may not be sent, or null
+   *   - conditional(): whether a cached answer may be revalidated now
+   *   - check({status, headers, conditional}): throws a LaneRefusal on an answer the credential must not use
+   *   - view(): {key, filter(path, body)}: what a 200 body is cut to before it is cached or answered, and the
+   *     cache key part that tells one cut from another
    */
   constructor({
     installationId, owner, apiUrl, token, dropToken = () => {},
     restPointsPerMinute = DEFAULT_REST_POINTS_PER_MINUTE,
     graphqlPointsPerMinute = DEFAULT_GRAPHQL_POINTS_PER_MINUTE,
     writes = false, maxWaitMs = DEFAULT_MAX_WAIT_MS, cacheBytes,
-    clock = systemClock, fetch = globalThis.fetch
+    clock = systemClock, fetch = globalThis.fetch, name, guard
   }) {
     checkPace('restPointsPerMinute', restPointsPerMinute, REST_SECONDARY_LIMIT);
     checkPace('graphqlPointsPerMinute', graphqlPointsPerMinute, GRAPHQL_SECONDARY_LIMIT);
     this.installationId = installationId;
+    this.name = name ?? `installation ${installationId}`;
+    this.guard = guard;
     this.owner = owner;
     this.api = new URL(apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`);
     this.token = token;
@@ -197,6 +207,12 @@ export class Lane {
     if (FORBIDDEN_PATH.test(path) && !(method === 'GET' && path === '/installation/repositories')) {
       throw new LaneRefusal('forbidden-path', `${path} handles App credentials and never goes through a lane`, { status: 403 });
     }
+    const refused = this.guard?.refusal(method, path, target.searchParams);
+    if (refused) {
+      // Only pro's own code sends through a guarded lane: a refusal here is a bug.
+      logger.error(`The lane of ${this.name} refused a request`, { method, path, reason: refused });
+      throw new LaneRefusal('forbidden-path', refused, { status: 403 });
+    }
 
     const kind = path === '/graphql' ? 'graphql' : 'rest';
     const isWrite = kind === 'graphql'
@@ -216,14 +232,14 @@ export class Lane {
 
     const now = this.clock.now();
     if (now < this.pausedUntil) {
-      throw new LaneRefusal('paused', `GitHub rate-limited installation ${this.installationId}; the lane resumes in ${Math.ceil((this.pausedUntil - now) / 1000)} s`, { retryAfterMs: this.pausedUntil - now });
+      throw new LaneRefusal('paused', `GitHub rate-limited ${this.name}; the lane resumes in ${Math.ceil((this.pausedUntil - now) / 1000)} s`, { retryAfterMs: this.pausedUntil - now });
     }
 
     const resource = kind === 'graphql' ? 'graphql' : path.startsWith('/search/') ? 'search' : 'core';
     const budget = this.budgets.get(resource);
     if (RESERVED_CLASSES.has(priority) && budget && now < budget.resetAt &&
         budget.remaining < budget.limit * RESERVE_SHARE) {
-      throw new LaneRefusal('reserve', `Installation ${this.installationId} has ${budget.remaining} of ${budget.limit} ${resource} requests left this hour, kept for running work; ${priority} reads resume at the reset`, { retryAfterMs: budget.resetAt - now });
+      throw new LaneRefusal('reserve', `${this.name[0].toUpperCase()}${this.name.slice(1)} has ${budget.remaining} of ${budget.limit} ${resource} requests left this hour, kept for running work; ${priority} reads resume at the reset`, { retryAfterMs: budget.resetAt - now });
     }
 
     const job = {
@@ -234,7 +250,7 @@ export class Lane {
     };
     const wait = this.estimateWait(job, now);
     if (now + wait > job.deadline) {
-      throw new LaneRefusal('saturated', `The lane of installation ${this.installationId} is saturated: a ${priority} request would wait ${Math.ceil(wait / 1000)} s`, { retryAfterMs: wait });
+      throw new LaneRefusal('saturated', `The lane of ${this.name} is saturated: a ${priority} request would wait ${Math.ceil(wait / 1000)} s`, { retryAfterMs: wait });
     }
     return job;
   }
@@ -298,7 +314,7 @@ export class Lane {
       for (let i = queue.length - 1; i >= 0; i--) {
         if (queue[i].deadline < now) {
           const [job] = queue.splice(i, 1);
-          job.reject(new LaneRefusal('saturated', `The lane of installation ${this.installationId} is saturated: a ${job.priority} request waited past its limit`, { retryAfterMs: this.estimateWait(job, now) }));
+          job.reject(new LaneRefusal('saturated', `The lane of ${this.name} is saturated: a ${job.priority} request waited past its limit`, { retryAfterMs: this.estimateWait(job, now) }));
         }
       }
     }
@@ -336,7 +352,9 @@ export class Lane {
 
   /** Send one job upstream, through the conditional cache. */
   async dispatch(job) {
-    const cacheKey = job.method === 'GET' ? `${job.target.href} ${job.headers.accept ?? ''}` : null;
+    // One view for the whole job: the body it caches is cut as its key says.
+    const view = this.guard?.view();
+    const cacheKey = job.method === 'GET' ? `${job.target.href} ${job.headers.accept ?? ''}${view ? ` ${view.key}` : ''}` : null;
     const cached = cacheKey ? this.cache.get(cacheKey) : null;
     const callerEtag = job.headers['if-none-match'];
     const headers = {
@@ -346,9 +364,12 @@ export class Lane {
       'user-agent': 'giantswarm-pro',
       authorization: `Bearer ${await this.token()}`
     };
-    if (cached) {
+    const conditional = !this.guard || this.guard.conditional();
+    if (cached || !conditional) {
       delete headers['if-none-match'];
       delete headers['if-modified-since'];
+    }
+    if (cached && conditional) {
       if (cached.etag) headers['if-none-match'] = cached.etag;
       else if (cached.lastModified) headers['if-modified-since'] = cached.lastModified;
     }
@@ -377,12 +398,16 @@ export class Lane {
       const next = new URL(location, target);
       const nextPath = `/${next.pathname.slice(this.api.pathname.length)}`;
       if (next.origin !== this.api.origin || !next.pathname.startsWith(this.api.pathname) || FORBIDDEN_PATH.test(nextPath)) break;
+      if (this.guard?.refusal(job.method, nextPath, next.searchParams)) break;
       await response.arrayBuffer();
       this.charge(job, this.clock.now());
       target = next;
     }
 
+    // A guarded credential's answer is checked before anything of it is used.
+    const upstream = { status: response.status, headers: response.headers, conditional: Boolean(cached && conditional) };
     if (response.status === 304 && cached) {
+      this.guard?.check(upstream);
       this.stats.notModified++;
       const fresh = passedHeaders(response.headers);
       const answer = { ...cached.headers, ...pick(fresh, name => name.startsWith('x-ratelimit') || name === 'x-github-request-id') };
@@ -392,10 +417,12 @@ export class Lane {
       return { status: cached.status, headers: answer, body: cached.body, cache: 'hit' };
     }
 
-    const body = Buffer.from(await response.arrayBuffer());
+    let body = Buffer.from(await response.arrayBuffer());
     const answerHeaders = passedHeaders(response.headers);
     if (response.status === 401) this.dropToken();
     if (isRateLimited(response.status, answerHeaders, body)) this.pause(answerHeaders);
+    this.guard?.check(upstream);
+    if (response.status === 200 && view) body = view.filter(job.path, body);
     if (response.status === 200 && cacheKey && (answerHeaders.etag || answerHeaders['last-modified'])) {
       this.cache.set(cacheKey, {
         status: 200,
@@ -429,7 +456,7 @@ export class Lane {
     this.pausedUntil = Math.max(this.pausedUntil, until);
     for (const priority of PRIORITIES) {
       for (const job of this.queues[priority].splice(0)) {
-        job.reject(new LaneRefusal('paused', `GitHub rate-limited installation ${this.installationId}`, { retryAfterMs: this.pausedUntil - now }));
+        job.reject(new LaneRefusal('paused', `GitHub rate-limited ${this.name}`, { retryAfterMs: this.pausedUntil - now }));
       }
     }
   }

@@ -7,6 +7,8 @@
  */
 
 import { GitHubApp } from './app.js';
+import { BoardToken, boardTokenConfigFromEnv } from './board-token.js';
+import { BOARDS } from '../project.js';
 import {
   Lane, LaneRefusal, PRIORITIES, DEFAULT_REST_POINTS_PER_MINUTE, DEFAULT_GRAPHQL_POINTS_PER_MINUTE,
   REST_SECONDARY_LIMIT, GRAPHQL_SECONDARY_LIMIT
@@ -37,6 +39,7 @@ export class AppMode {
    * @param {number} [config.restPointsPerMinute]
    * @param {number} [config.graphqlPointsPerMinute]
    * @param {number} [config.cacheBytes]
+   * @param {Object} [config.boardToken] - The one board of a user account read with a board token (board-token.js)
    * @param {Object} [config.clock]
    * @param {Function} [config.fetch]
    */
@@ -61,6 +64,18 @@ export class AppMode {
       now: this.config.clock ? () => this.config.clock.now() : undefined
     });
     this.lanes = new Map();
+    // No App can read a board of a user account: one such board may be read
+    // with a board token, through a lane of its own (board-token.js).
+    if (this.config.boardToken) {
+      this.boardToken = new BoardToken({
+        ...this.config.boardToken,
+        apiUrl: this.apiUrl,
+        restPointsPerMinute: this.config.restPointsPerMinute,
+        cacheBytes: this.config.cacheBytes,
+        clock: this.config.clock,
+        fetch: this.config.fetch
+      });
+    }
     // Board item numbers by issue, learnt from board reads: get_issue_details
     // reads an item conditionally once it knows its number.
     this.itemIndex = new Map();
@@ -160,29 +175,55 @@ export class LaneCredential {
   async send({ method = 'GET', url, headers, body, priority, maxWaitMs, signal }) {
     const path = new URL(url).pathname.slice(new URL(this.baseUrl).pathname.replace(/\/$/, '').length);
     const owner = ownerOfPath(path) ?? this.owner ?? this.appMode.homeOwner;
-    let lane;
     try {
       const chosen = await this.appMode.laneFor(owner);
       if (!chosen.installed && path === '/installation/repositories') {
         throw new LaneRefusal('not-installed', `The App is not installed on ${owner}`, { status: 403 });
       }
-      lane = chosen.lane;
       // The home lane serves an account without an installation for reads
       // only; the lane tells reads from writes (a GraphQL query is a POST).
-      return await lane.send({
-        method, url, headers, body, maxWaitMs, signal,
-        readsOnly: !chosen.installed,
-        priority: priority ?? this.priority,
-        onCharge: (kind, cost) => {
-          const points = this.charged.get(lane) ?? { rest: 0, graphql: 0 };
-          points[kind] += cost;
-          this.charged.set(lane, points);
-        }
+      return await this.through(chosen.lane, {
+        method, url, headers, body, maxWaitMs, signal, priority, readsOnly: !chosen.installed
       });
     } catch (error) {
       if (!(error instanceof LaneRefusal)) throw error;
       return refusalResponse(error);
     }
+  }
+
+  /** Send through one lane, counting the points toward this call. */
+  through(lane, request) {
+    return lane.send({
+      ...request,
+      priority: request.priority ?? this.priority,
+      onCharge: (kind, cost) => {
+        const points = this.charged.get(lane) ?? { rest: 0, graphql: 0 };
+        points[kind] += cost;
+        this.charged.set(lane, points);
+      }
+    });
+  }
+
+  /**
+   * This call's credential for the board token's board: the same shape as a
+   * LaneCredential for the REST reads, sent through the board token's lane,
+   * whose guard refuses everything but the board's project, fields and items.
+   */
+  forBoardToken() {
+    const { boardToken } = this.appMode;
+    if (!boardToken) throw new Error('App mode reads no board with a board token: PRO_BOARD_TOKEN_BOARD is unset');
+    return {
+      appMode: this.appMode,
+      baseUrl: this.baseUrl,
+      send: async ({ method = 'GET', url, signal }) => {
+        try {
+          return await this.through(boardToken.lane, { method, url, signal });
+        } catch (error) {
+          if (!(error instanceof LaneRefusal)) throw error;
+          return refusalResponse(error);
+        }
+      }
+    };
   }
 
   /**
@@ -227,16 +268,23 @@ export function refusalResponse(refusal) {
 /**
  * Read App mode's configuration from the environment.
  * @param {Object} env - process.env
+ * @param {Object} [boards] - The board registry, for the board token's board
  * @returns {Object|null} The App mode config, or null when App mode is off
  * @throws {Error} On an incomplete or contradictory configuration
  */
-export function appModeConfigFromEnv(env) {
-  if (!env.PRO_APP_ID) return null;
+export function appModeConfigFromEnv(env, boards = BOARDS) {
+  if (!env.PRO_APP_ID) {
+    if (env.PRO_BOARD_TOKEN_BOARD || env.PRO_BOARD_TOKEN_FILE) {
+      throw new Error('PRO_BOARD_TOKEN_BOARD and PRO_BOARD_TOKEN_FILE need App mode (PRO_APP_ID): outside it, pro reads every board with GITHUB_API_TOKEN or the caller\'s token');
+    }
+    return null;
+  }
   const problems = [];
   if (!env.PRO_APP_PRIVATE_KEY_FILE) problems.push('PRO_APP_PRIVATE_KEY_FILE (the App private key from its Secret) is required');
   if (!env.PRO_APP_OWNER) problems.push('PRO_APP_OWNER (the account the App and the boards live on) is required');
   if (!env.PRO_APP_ORGANIZATION) problems.push('PRO_APP_ORGANIZATION (the organization identified by the configured principal clients) is required');
-  // App mode acts only as the App: no person's token may be within reach.
+  // App mode acts as the App: no person's token may be within reach, except
+  // the board token, which reads one board of a user account and nothing else.
   for (const name of ['GITHUB_API_TOKEN', 'GITHUB_OAUTH_CLIENT_ID', 'OAUTH_BEARER_ONLY']) {
     if (env[name]) problems.push(`${name} must be unset: App mode acts only as the App, never with a person's token`);
   }
@@ -257,7 +305,8 @@ export function appModeConfigFromEnv(env) {
     restPointsPerMinute: number('PRO_REST_POINTS_PER_MINUTE', DEFAULT_REST_POINTS_PER_MINUTE),
     graphqlPointsPerMinute: number('PRO_GRAPHQL_POINTS_PER_MINUTE', DEFAULT_GRAPHQL_POINTS_PER_MINUTE),
     cacheBytes: number('PRO_CACHE_MB', 64) * 1024 * 1024,
-    laneAddress: env.PRO_LANE_ADDRESS || ''
+    laneAddress: env.PRO_LANE_ADDRESS || '',
+    boardToken: boardTokenConfigFromEnv(env, boards, problems)
   };
   for (const [name, value, limit] of [
     ['PRO_REST_POINTS_PER_MINUTE', config.restPointsPerMinute, REST_SECONDARY_LIMIT],

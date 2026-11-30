@@ -55,6 +55,33 @@ function text(value) {
   return value.raw ?? value.text ?? value.name ?? '';
 }
 
+/**
+ * The board token of a board: set only for the one board of a user account
+ * App mode reads with it (board-token.js).
+ * @param {*} credential - The call's credential; a person's token has none
+ * @param {string} boardKey
+ */
+export function boardTokenOf(credential, boardKey) {
+  const boardToken = credential?.appMode?.boardToken;
+  return boardToken && boardToken.boardKey === boardKey ? boardToken : null;
+}
+
+/**
+ * The credential a board's own reads (project, fields, items) go through, and
+ * the board's REST path. For the board token's board, the token is checked
+ * once and the App's repositories are read first, so the token's lane keeps
+ * only their items; every other read of the call stays the App's.
+ */
+async function boardAccess(credential, boardKey) {
+  const boardToken = boardTokenOf(credential, boardKey);
+  if (!boardToken) return { boardCredential: credential, base: await boardPath(credential, BOARDS[boardKey]) };
+  await boardToken.ready();
+  const repos = await getPages(credential.forOwner(boardToken.owner), `/installation/repositories?per_page=${PAGE_SIZE}`,
+    `Listing the App's repositories on ${boardToken.owner}`, data => data.repositories);
+  boardToken.keepRepositories(repos.map(repo => `${repo.owner.login}/${repo.name}`));
+  return { boardCredential: credential.forBoardToken(), base: boardToken.base, boardToken };
+}
+
 /** The REST path of a board: under /orgs or /users, by its owner's account type. */
 async function boardPath(credential, board) {
   const appMode = credential.appMode;
@@ -97,11 +124,14 @@ function queryField(field) {
     dataType,
     __typename: singleSelect ? 'ProjectV2SingleSelectField'
       : dataType === 'ITERATION' ? 'ProjectV2IterationField' : 'ProjectV2Field',
-    options: (field.options || []).map(option => ({ id: option.id, name: text(option.name) })),
-    configuration: {
-      iterations: (field.configuration?.iterations || []).map(iteration => ({ id: iteration.id, title: text(iteration.title) })),
-      completedIterations: []
-    }
+    options: (field.options || []).map(option => ({ id: option.id, name: text(option.name), description: text(option.description) })),
+    // As in GraphQL, only an iteration field has a configuration.
+    ...(dataType === 'ITERATION' ? {
+      configuration: {
+        iterations: (field.configuration?.iterations || []).map(iteration => ({ id: iteration.id, title: text(iteration.title) })),
+        completedIterations: []
+      }
+    } : {})
   };
 }
 
@@ -236,8 +266,8 @@ export async function listIssuesAsApp(args, credential) {
     return listResult(issues, 0, nextCursor);
   }
   resolveBoardId(boardKey);
-  const base = await boardPath(credential, board);
-  const fields = await boardFields(credential, boardKey, base);
+  const { boardCredential, base } = await boardAccess(credential, boardKey);
+  const fields = await boardFields(boardCredential, boardKey, base);
   const built = buildProjectQuery({
     repository: args.repository, filters: args.filters, exclude: args.exclude,
     emptyFields: args.emptyFields, nonEmptyFields: args.nonEmptyFields,
@@ -259,7 +289,7 @@ export async function listIssuesAsApp(args, credential) {
     if (ids) params.set('fields', ids);
     params.set('per_page', String(limit ? Math.min(PAGE_SIZE, limit - entries.length) : PAGE_SIZE));
     if (after) params.set('after', after);
-    const { data, headers } = await getJSON(credential, `${base}/items?${params}`, `Reading the ${board.name}`);
+    const { data, headers } = await getJSON(boardCredential, `${base}/items?${params}`, `Reading the ${board.name}`);
     if (!Array.isArray(data)) throw new Error(`Reading the ${board.name}: expected a list of items`);
     for (const item of data) {
       if (item.archived_at || (item.content_type && item.content_type !== 'Issue')) continue;
@@ -285,7 +315,7 @@ export async function listIssuesAsApp(args, credential) {
   const appMode = credential.appMode;
   const issues = await mapLimited(entries, FOLLOW_UP_READS, async ({ item, values }) => {
     const issue = item.content;
-    remember(appMode.itemIndex, `${boardKey} ${issue.html_url.toLowerCase()}`, { id: item.id, nodeId: item.node_id });
+    remember(appMode.itemIndex, `${boardKey} ${issue.html_url.toLowerCase()}`, { id: item.id, nodeId: item.node_id, url: issue.html_url });
     return listEntry(credential, issue, item.node_id, values, item.updated_at);
   });
   return listResult(issues, hidden, truncated ? after : null);
@@ -344,6 +374,50 @@ async function issueUrlOfItem(credential, itemId) {
   return content.url;
 }
 
+/**
+ * Board items through the board token, page by page, until `match` finds
+ * one. Every item read is remembered, so the next read of it goes by its
+ * number.
+ */
+async function findOnTokenBoard(boardCredential, boardKey, base, { q, ids }, match) {
+  const appMode = boardCredential.appMode;
+  const what = `Finding an item on the ${BOARDS[boardKey].name}`;
+  for (let after = null; ;) {
+    const params = new URLSearchParams({ per_page: String(PAGE_SIZE) });
+    if (q) params.set('q', q);
+    if (ids) params.set('fields', ids);
+    if (after) params.set('after', after);
+    const { data, headers } = await getJSON(boardCredential, `${base}/items?${params}`, what);
+    if (!Array.isArray(data)) throw new Error(`${what}: expected a list of items`);
+    for (const item of data) {
+      const url = item.content?.html_url;
+      if (url) remember(appMode.itemIndex, `${boardKey} ${url.toLowerCase()}`, { id: item.id, nodeId: item.node_id, url });
+      if (match(item)) return item;
+    }
+    const next = nextLink(headers.link);
+    after = next ? new URL(next).searchParams.get('after') : null;
+    if (!after) return null;
+  }
+}
+
+/**
+ * The issue URL of a board item ID on the board token's board: from earlier
+ * reads, else from the board itself. The App can't read the item's node.
+ */
+async function tokenBoardIssueUrlOfItem(credential, boardKey, itemId) {
+  const prefix = `${boardKey} `;
+  for (const [key, known] of credential.appMode.itemIndex) {
+    if (key.startsWith(prefix) && known.nodeId === itemId && known.url) return known.url;
+  }
+  const { boardCredential, base } = await boardAccess(credential, boardKey);
+  const item = await findOnTokenBoard(boardCredential, boardKey, base, {}, candidate => candidate.node_id === itemId);
+  if (!item) throw new Error(`Board item '${itemId}' is not an item of the ${BOARDS[boardKey].name} from one of the App's repositories`);
+  if (!item.content?.html_url || !/^issue$/i.test(item.content_type ?? '')) {
+    throw new Error(`Board item '${itemId}' is a ${item.content_type}, not an issue`);
+  }
+  return item.content.html_url;
+}
+
 /** The board item of an issue, read conditionally once its number is known. */
 async function boardItemOf(credential, boardKey, base, fields, issueUrl) {
   const appMode = credential.appMode;
@@ -359,6 +433,13 @@ async function boardItemOf(credential, boardKey, base, fields, issueUrl) {
     const item = await read(known);
     if (item) return item;
     appMode.itemIndex.delete(key);
+  }
+  if (boardTokenOf(credential, boardKey)) {
+    // Once per issue: its item number, among its repository's items on the board.
+    const { owner, repo } = parseIssueRef(issueUrl);
+    const lower = issueUrl.toLowerCase();
+    return findOnTokenBoard(credential, boardKey, base, { q: `repo:${owner}/${repo}`, ids },
+      item => item.content?.html_url?.toLowerCase() === lower);
   }
   // Once per issue: its item number, from the issue's own project items.
   const result = await graphQLWithAuth(ISSUE_BOARD_ITEMS_QUERY, { issueUrl }, credential);
@@ -404,7 +485,9 @@ export async function getIssueDetailsAsApp(args, credential) {
   if (!repositoryBoard) resolveBoardId(boardKey);
   const issue = repositoryBoard
     ? await readBoardIssue(board, args, credential)
-    : await readIssue(credential, args.issueUrl ?? await issueUrlOfItem(credential, args.itemId));
+    : await readIssue(credential, args.issueUrl ?? await (boardTokenOf(credential, boardKey)
+      ? tokenBoardIssueUrlOfItem(credential, boardKey, args.itemId)
+      : issueUrlOfItem(credential, args.itemId)));
   const { repo, number } = issueParts(issue.html_url);
   const app = await credential.appMode.app.app();
   const [{ itemId, itemUpdatedAt, values }, parent, openBlockedBy, claim] = await Promise.all([
@@ -447,9 +530,19 @@ export async function getIssueDetailsAsApp(args, credential) {
 }
 
 async function projectIssueFields(credential, boardKey, issue) {
-  const board = BOARDS[boardKey];
-  const base = await boardPath(credential, board);
-  const fields = await boardFields(credential, boardKey, base);
-  const item = await boardItemOf(credential, boardKey, base, fields, issue.html_url);
+  const { boardCredential, base } = await boardAccess(credential, boardKey);
+  const fields = await boardFields(boardCredential, boardKey, base);
+  const item = await boardItemOf(boardCredential, boardKey, base, fields, issue.html_url);
   return { itemId: item?.node_id ?? null, itemUpdatedAt: item?.updated_at, values: itemFields(item ?? {}, fields) };
+}
+
+/**
+ * The board token's board's fields in the GraphQL shape listFields answers,
+ * for get_board_schema and the schema resource: read through the board token.
+ * @param {import('./app-mode.js').LaneCredential} credential
+ * @param {string} boardKey
+ */
+export async function tokenBoardFields(credential, boardKey) {
+  const { boardCredential, base } = await boardAccess(credential, boardKey);
+  return (await boardFields(boardCredential, boardKey, base)).map(queryField);
 }

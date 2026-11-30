@@ -3,6 +3,9 @@
  * the REST Projects API with a small `q` matcher, issues, comments, parents,
  * dependencies and repository planning statuses. It answers conditional requests like
  * GitHub: an unchanged answer is a 304 that leaves x-ratelimit-used alone.
+ * Classic personal access tokens (ghp_) read boards as GitHub lets them: with
+ * X-OAuth-Scopes on every answer but a 304, and an item's content only with
+ * `repo`. An installation token can't read a board of a user account.
  * Every request is recorded, with the token it carried.
  *
  * Named *.test.js so it is never published; its own test below checks the
@@ -43,6 +46,7 @@ export class FakeGitHub {
     this.apps = new Map();          // appId -> { publicKey, slug, id }
     this.installations = new Map(); // account login (lower) -> { id, appId, account, type, permissions }
     this.tokens = new Map();        // token -> { installationId, permissions }
+    this.classicTokens = new Map(); // ghp_ token -> { login, scopes, contentless?, exhausted? }
     this.budget = new Map();        // installationId -> { core, graphql } used
     this.boards = new Map();        // `${owner}/${number}` -> board
     this.issues = new Map();        // 'o/r#n' -> issue
@@ -79,8 +83,8 @@ export class FakeGitHub {
     });
   }
 
-  addBoard({ owner, number, nodeId, fields }) {
-    const board = { owner, number, nodeId, fields, items: [] };
+  addBoard({ owner, number, nodeId, fields, ownerType = 'Organization', ownerId }) {
+    const board = { owner, number, nodeId, fields, ownerType, ownerId, items: [] };
     this.boards.set(`${owner}/${number}`.toLowerCase(), board);
     return board;
   }
@@ -112,9 +116,9 @@ export class FakeGitHub {
     return full;
   }
 
-  addItem(board, ref, fieldValues = {}, { id } = {}) {
+  addItem(board, ref, fieldValues = {}, { id, draft = false } = {}) {
     const itemId = id ?? 900 + board.items.length;
-    const item = { id: itemId, node_id: `PVTI_${itemId}`, ref, fieldValues, updated_at: '2026-11-21T00:00:00Z' };
+    const item = { id: itemId, node_id: `PVTI_${itemId}`, ref, draft, fieldValues, updated_at: '2026-11-21T00:00:00Z' };
     board.items.push(item);
     return item;
   }
@@ -160,7 +164,7 @@ export class FakeGitHub {
     return { ...issue, comments: this.comments.get(ref).length };
   }
 
-  itemJson(board, item, fieldIds) {
+  itemJson(board, item, fieldIds, { content = true } = {}) {
     const fields = board.fields
       .filter(field => fieldIds.length === 0 ? field.data_type === 'title' : fieldIds.includes(String(field.id)))
       .map(field => {
@@ -177,8 +181,8 @@ export class FakeGitHub {
     return {
       id: item.id,
       node_id: item.node_id,
-      content_type: 'Issue',
-      content: this.issueContent(item.ref),
+      content_type: item.draft ? 'DraftIssue' : 'Issue',
+      content: item.draft ? { title: 'A private draft', body: 'draft notes' } : content ? this.issueContent(item.ref) : null,
       created_at: '2026-11-01T00:00:00Z',
       updated_at: item.updated_at,
       archived_at: null,
@@ -187,13 +191,14 @@ export class FakeGitHub {
   }
 
   matches(board, item, q) {
-    const issue = this.issues.get(item.ref);
+    const issue = this.issues.get(item.ref) ?? { state: 'open' };
     for (const term of terms(q)) {
       const negated = term.startsWith('-');
       const [key, ...rest] = (negated ? term.slice(1) : term).split(':');
       const list = values(rest.join(':'));
       let hit;
       if (key === 'is') hit = list.includes(issue.state);
+      else if (key === 'repo') hit = list.some(repo => item.ref?.toLowerCase().startsWith(`${repo.toLowerCase()}#`));
       else if (key === 'no') hit = list.every(name => item.fieldValues[board.fields.find(f => queryKey(f.name) === name)?.name] === undefined);
       else if (key === 'parent-issue') hit = list.some(ref => issue.parent_issue_url === `${this.url}/repos/${ref.replace('#', '/issues/')}`);
       else {
@@ -204,6 +209,77 @@ export class FakeGitHub {
       if (hit === negated) return false;
     }
     return true;
+  }
+
+  /** A classic token's requests: boards only, X-OAuth-Scopes on every answer but a 304. */
+  handleClassic(req, res, url, record, grant) {
+    if (!grant) {
+      record.status = 401;
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Bad credentials' }));
+      return;
+    }
+    const used = this.budget.get(`user ${grant.login}`) ?? { core: 0 };
+    this.budget.set(`user ${grant.login}`, used);
+    const limit = () => ({
+      'x-ratelimit-limit': '5000',
+      'x-ratelimit-used': String(grant.exhausted ? 5000 : used.core),
+      'x-ratelimit-remaining': String(grant.exhausted ? 0 : 5000 - used.core),
+      'x-ratelimit-reset': String(Math.floor(this.clock() / 1000) + 3600),
+      'x-ratelimit-resource': 'core'
+    });
+    const scopes = grant.scopes === null ? {} : { 'x-oauth-scopes': grant.scopes };
+    const send = (status, data, headers = {}) => {
+      record.status = status;
+      res.writeHead(status, { 'content-type': 'application/json', ...scopes, ...limit(), ...headers });
+      res.end(JSON.stringify(data));
+    };
+    const answer = (body, link) => {
+      const text = JSON.stringify(body);
+      const etag = etagOf(text);
+      if (req.headers['if-none-match'] === etag) {
+        // As GitHub: no X-OAuth-Scopes with a 304.
+        record.status = 304;
+        res.writeHead(304, { etag, ...limit() });
+        res.end();
+        return;
+      }
+      used.core++;
+      send(200, body, { etag, ...(link ? { link } : {}) });
+    };
+    if (grant.exhausted) return send(403, { message: 'API rate limit exceeded for user ID 1.' });
+    const match = /^\/(?:(?:users|orgs)\/([^/]+)|user\/(\d+))\/projectsV2\/(\d+)(\/fields|\/items(?:\/(\d+))?)?$/.exec(url.pathname);
+    if (req.method !== 'GET' || !match) return send(404, { message: 'Not Found' });
+    const board = match[1]
+      ? this.boards.get(`${match[1]}/${match[3]}`.toLowerCase())
+      : [...this.boards.values()].find(b => String(b.ownerId) === match[2] && String(b.number) === match[3]);
+    if (!board) return send(404, { message: 'Not Found' });
+    // GitHub's Link headers name a user's board by the owner's ID.
+    const linkTo = params => {
+      const next = new URL(url);
+      if (board.ownerType === 'User') next.pathname = next.pathname.replace(/^\/users\/[^/]+\//, `/user/${board.ownerId}/`);
+      for (const [name, value] of Object.entries(params)) next.searchParams.set(name, value);
+      return `<${next.href}>; rel="next"`;
+    };
+    const size = Math.min(Number(url.searchParams.get('per_page') || 30), this.maxPageSize);
+    const start = Number(url.searchParams.get('after') ? Buffer.from(url.searchParams.get('after'), 'base64url').toString() : 0);
+    const after = String(start + size);
+    const cursor = Buffer.from(after).toString('base64url');
+    if (!match[4]) {
+      return answer({ id: board.number, node_id: board.nodeId, number: board.number, title: 'A board',
+        owner: { login: board.owner, id: board.ownerId, type: board.ownerType } });
+    }
+    if (match[4] === '/fields') {
+      return answer(board.fields.slice(start, start + size), start + size < board.fields.length ? linkTo({ after: cursor }) : undefined);
+    }
+    const fieldIds = (url.searchParams.get('fields') || '').split(',').filter(Boolean);
+    const json = item => this.itemJson(board, item, fieldIds, { content: !grant.contentless && grant.scopes?.split(',').map(s => s.trim()).includes('repo') });
+    if (match[5]) {
+      const item = board.items.find(i => String(i.id) === match[5]);
+      return item ? answer(json(item)) : send(404, { message: 'Not Found' });
+    }
+    const listed = board.items.filter(item => this.matches(board, item, url.searchParams.get('q') || ''));
+    return answer(listed.slice(start, start + size).map(json), start + size < listed.length ? linkTo({ after: cursor }) : undefined);
   }
 
   verifyJwt(header) {
@@ -224,8 +300,9 @@ export class FakeGitHub {
     const body = chunks.length ? Buffer.concat(chunks).toString() : '';
     const auth = req.headers.authorization || '';
     const token = /^Bearer (ghs_\S+)$/.exec(auth)?.[1] ?? null;
+    const classic = /^Bearer (ghp_\S+)$/.exec(auth)?.[1] ?? null;
     const record = {
-      method: req.method, path: url.pathname, search: url.search, auth, token,
+      method: req.method, path: url.pathname, search: url.search, auth, token, classic,
       installation: token ? this.tokens.get(token)?.installationId : undefined,
       ifNoneMatch: req.headers['if-none-match'], body, status: 0
     };
@@ -266,6 +343,8 @@ export class FakeGitHub {
       }
       return send(404, { message: 'Not Found' });
     }
+
+    if (classic) return this.handleClassic(req, res, url, record, this.classicTokens.get(classic));
 
     // --- Installation endpoints ---
     const grant = token ? this.tokens.get(token) : null;
@@ -412,6 +491,8 @@ export class FakeGitHub {
     if (boardMatch) {
       const board = this.boards.get(`${boardMatch[2]}/${boardMatch[3]}`.toLowerCase());
       if (!board) return send(404, { message: 'Not Found' });
+      // GitHub gives Apps no permission for a board of a user account.
+      if (board.ownerType === 'User') return send(403, { message: 'Resource not accessible by integration' });
       if (boardMatch[4] === '/fields') return answer({ body: board.fields });
       const fieldIds = (url.searchParams.get('fields') || '').split(',').filter(Boolean);
       if (boardMatch[5]) {
