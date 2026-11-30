@@ -78,9 +78,20 @@ async function boardAccess(credential, boardKey) {
   await boardToken.ready();
   const repos = await getPages(credential.forOwner(boardToken.owner), `/installation/repositories?per_page=${PAGE_SIZE}`,
     `Listing the App's repositories on ${boardToken.owner}`, data => data.repositories);
-  boardToken.keepRepositories(repos.map(repo => `${repo.owner.login}/${repo.name}`));
-  return { boardCredential: credential.forBoardToken(), base: boardToken.base, boardToken };
+  const repositories = new Set(repos.map(repo => `${repo.owner.login}/${repo.name}`.toLowerCase()));
+  if (!repositories.size) throw new Error(`The App's installation on ${boardToken.owner} reads no repository, so no item of the ${BOARDS[boardKey].name} can be shown`);
+  return {
+    boardCredential: credential.forBoardToken(repositories),
+    base: boardToken.base,
+    repositories,
+    // Asked of GitHub too, so a page holds no other repository's items and
+    // its count and cost tell nothing about them; the lane's cut stays the guarantee.
+    repoTerm: `repo:${[...repositories].join(',')}`
+  };
 }
+
+/** Terms of a Projects query, joined. */
+const queryOf = (...terms) => terms.filter(Boolean).join(' ');
 
 /** The REST path of a board: under /orgs or /users, by its owner's account type. */
 async function boardPath(credential, board) {
@@ -124,7 +135,8 @@ function queryField(field) {
     dataType,
     __typename: singleSelect ? 'ProjectV2SingleSelectField'
       : dataType === 'ITERATION' ? 'ProjectV2IterationField' : 'ProjectV2Field',
-    options: (field.options || []).map(option => ({ id: option.id, name: text(option.name), description: text(option.description) })),
+    // As in GraphQL, only a single-select field has options.
+    ...(singleSelect ? { options: (field.options || []).map(option => ({ id: option.id, name: text(option.name), description: text(option.description) })) } : {}),
     // As in GraphQL, only an iteration field has a configuration.
     ...(dataType === 'ITERATION' ? {
       configuration: {
@@ -266,7 +278,7 @@ export async function listIssuesAsApp(args, credential) {
     return listResult(issues, 0, nextCursor);
   }
   resolveBoardId(boardKey);
-  const { boardCredential, base } = await boardAccess(credential, boardKey);
+  const { boardCredential, base, repoTerm } = await boardAccess(credential, boardKey);
   const fields = await boardFields(boardCredential, boardKey, base);
   const built = buildProjectQuery({
     repository: args.repository, filters: args.filters, exclude: args.exclude,
@@ -285,7 +297,8 @@ export async function listIssuesAsApp(args, credential) {
   let truncated = false;
   for (;;) {
     const params = new URLSearchParams();
-    if (built.query) params.set('q', built.query);
+    const q = queryOf(built.query, repoTerm);
+    if (q) params.set('q', q);
     if (ids) params.set('fields', ids);
     params.set('per_page', String(limit ? Math.min(PAGE_SIZE, limit - entries.length) : PAGE_SIZE));
     if (after) params.set('after', after);
@@ -405,12 +418,12 @@ async function findOnTokenBoard(boardCredential, boardKey, base, { q, ids }, mat
  * reads, else from the board itself. The App can't read the item's node.
  */
 async function tokenBoardIssueUrlOfItem(credential, boardKey, itemId) {
+  const { boardCredential, base, repositories, repoTerm } = await boardAccess(credential, boardKey);
   const prefix = `${boardKey} `;
   for (const [key, known] of credential.appMode.itemIndex) {
-    if (key.startsWith(prefix) && known.nodeId === itemId && known.url) return known.url;
+    if (key.startsWith(prefix) && known.nodeId === itemId && known.url && repositories.has(repositoryOfUrl(known.url))) return known.url;
   }
-  const { boardCredential, base } = await boardAccess(credential, boardKey);
-  const item = await findOnTokenBoard(boardCredential, boardKey, base, {}, candidate => candidate.node_id === itemId);
+  const item = await findOnTokenBoard(boardCredential, boardKey, base, { q: repoTerm }, candidate => candidate.node_id === itemId);
   if (!item) throw new Error(`Board item '${itemId}' is not an item of the ${BOARDS[boardKey].name} from one of the App's repositories`);
   if (!item.content?.html_url || !/^issue$/i.test(item.content_type ?? '')) {
     throw new Error(`Board item '${itemId}' is a ${item.content_type}, not an issue`);
@@ -418,8 +431,14 @@ async function tokenBoardIssueUrlOfItem(credential, boardKey, itemId) {
   return item.content.html_url;
 }
 
+/** The lowercase owner/name of an issue URL. */
+function repositoryOfUrl(url) {
+  const { owner, repo } = parseIssueRef(url);
+  return `${owner}/${repo}`.toLowerCase();
+}
+
 /** The board item of an issue, read conditionally once its number is known. */
-async function boardItemOf(credential, boardKey, base, fields, issueUrl) {
+async function boardItemOf(credential, boardKey, base, fields, issueUrl, repositories) {
   const appMode = credential.appMode;
   const key = `${boardKey} ${issueUrl.toLowerCase()}`;
   const ids = fieldIds(fields);
@@ -434,11 +453,13 @@ async function boardItemOf(credential, boardKey, base, fields, issueUrl) {
     if (item) return item;
     appMode.itemIndex.delete(key);
   }
-  if (boardTokenOf(credential, boardKey)) {
-    // Once per issue: its item number, among its repository's items on the board.
-    const { owner, repo } = parseIssueRef(issueUrl);
+  if (repositories) {
+    // Once per issue: its item number, among its repository's items on the
+    // board, when the repository is one of the App's.
+    const repository = repositoryOfUrl(issueUrl);
+    if (!repositories.has(repository)) return null;
     const lower = issueUrl.toLowerCase();
-    return findOnTokenBoard(credential, boardKey, base, { q: `repo:${owner}/${repo}`, ids },
+    return findOnTokenBoard(credential, boardKey, base, { q: `repo:${repository}`, ids },
       item => item.content?.html_url?.toLowerCase() === lower);
   }
   // Once per issue: its item number, from the issue's own project items.
@@ -530,9 +551,9 @@ export async function getIssueDetailsAsApp(args, credential) {
 }
 
 async function projectIssueFields(credential, boardKey, issue) {
-  const { boardCredential, base } = await boardAccess(credential, boardKey);
+  const { boardCredential, base, repositories } = await boardAccess(credential, boardKey);
   const fields = await boardFields(boardCredential, boardKey, base);
-  const item = await boardItemOf(boardCredential, boardKey, base, fields, issue.html_url);
+  const item = await boardItemOf(boardCredential, boardKey, base, fields, issue.html_url, repositories);
   return { itemId: item?.node_id ?? null, itemUpdatedAt: item?.updated_at, values: itemFields(item ?? {}, fields) };
 }
 

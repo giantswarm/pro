@@ -146,6 +146,43 @@ describe('the board token', () => {
     assert.ok(result._meta.nextPollMs >= 10_000);
   });
 
+  it('asks GitHub for the App\'s repositories only, so a filter on another tells nothing', async () => {
+    const { call } = await connect(appModeWith());
+    await call('list_issues', { board: 'personal', limit: 0 });
+    const q = new URLSearchParams(boardRequests().find(r => r.path === `${BASE}/items`).search).get('q');
+    assert.strictEqual(q, 'repo:example/repo-a,example/repo-b');
+    github.requests = [];
+    const other = await call('list_issues', { board: 'personal', repository: 'other/private', limit: 1 });
+    assert.strictEqual(other.structuredContent.count, 0);
+    const pages = boardRequests().filter(r => r.path === `${BASE}/items`);
+    assert.strictEqual(pages.length, 1);
+    assert.strictEqual(new URLSearchParams(pages[0].search).get('q'), 'repo:other/private repo:example/repo-a,example/repo-b');
+  });
+
+  it('drops a repository that leaves the installation on the next call, cached pages included', async () => {
+    const installation = [...github.installations.values()].find(i => i.id === 6101);
+    const { call } = await connect(appModeWith());
+    try {
+      assert.strictEqual((await call('list_issues', { board: 'personal', limit: 0 })).structuredContent.count, 2);
+      installation.repositories = ['repo-a'];
+      const after = await call('list_issues', { board: 'personal', limit: 0 });
+      assert.deepStrictEqual(after.structuredContent.issues.map(issue => issue.repo), ['example/repo-a']);
+      const byItem = await call('get_issue_details', { board: 'personal', itemId: 'PVTI_901' });
+      assert.strictEqual(byItem.isError, true, 'an item learnt earlier is no longer resolved');
+    } finally {
+      installation.repositories = ['repo-a', 'repo-b'];
+    }
+  });
+
+  it('follows no redirect with the board token', async () => {
+    const appMode = appModeWith();
+    await appMode.boardToken.ready();
+    github.failNext = { status: 301, message: 'Moved', headers: { location: `${github.url}/users/example/projectsV2/1/fields`, 'x-oauth-scopes': 'repo, read:project' } };
+    const response = await appMode.boardToken.lane.send({ url: `${github.url}${BASE}/items/900` });
+    assert.strictEqual(response.status, 301);
+    assert.strictEqual(github.requests.filter(r => r.path === `${BASE}/fields`).length, 0);
+  });
+
   it('follows GitHub\'s pages, which name the owner by ID', async () => {
     github.maxPageSize = 1;
     const { call } = await connect(appModeWith());
@@ -178,11 +215,11 @@ describe('the board token', () => {
     for (const scopes of ['repo, read:project, workflow', 'read:project', 'repo', 'repo, repo, read:project', 'project, repo', null]) {
       grant.scopes = scopes;
       const appMode = appModeWith();
-      await assert.rejects(appMode.boardToken.ready(), /The board token of users\/example\/projects\/1 was not used/, String(scopes));
+      await assert.rejects(appMode.boardToken.ready(), /The board token of users\/example\/projects\/1 is refused/, String(scopes));
       const { call } = await connect(appModeWith());
       const result = await call('list_issues', { board: 'personal', limit: 0 });
       assert.strictEqual(result.isError, true, String(scopes));
-      assert.match(result.content[0].text, /was not used: (its scopes are|GitHub named no scopes)/);
+      assert.match(result.content[0].text, /is refused: (its scopes are|GitHub named no scopes)/);
     }
     grant.scopes = ' read:project ,repo ';
     await appModeWith().boardToken.ready();
@@ -208,9 +245,9 @@ describe('the board token', () => {
     assert.ok(![...appMode.boardToken.lane.cache.entries.keys()].some(key => key.includes('/items')), 'nothing of it is cached');
 
     const boardToken = appMode.boardToken;
-    boardToken.keepRepositories(['example/repo-a']);
-    assert.throws(() => boardToken.keeps({ content_type: 'REDACTED', content: null }, boardToken.repositories), /without its content/);
-    assert.strictEqual(boardToken.keeps({ content_type: 'DraftIssue', content: { title: 'x' } }, boardToken.repositories), false);
+    const repositories = new Set(['example/repo-a']);
+    assert.throws(() => boardToken.keeps({ content_type: 'REDACTED', content: null }, repositories), /without its content/);
+    assert.strictEqual(boardToken.keeps({ content_type: 'DraftIssue', content: { title: 'x' } }, repositories), false);
   });
 
   it('is an error when the person\'s rate budget is spent', async () => {
@@ -373,6 +410,10 @@ describe('the board token\'s configuration', () => {
   });
 
   it('refuses a fine-grained, empty or missing token without quoting it', async () => {
+    const oauth = join(configDir, 'oauth');
+    await writeFile(oauth, 'gho_secretpart_0123456789');
+    assert.throws(() => appModeConfigFromEnv(env({ PRO_BOARD_TOKEN_FILE: oauth }), boards), error =>
+      /no classic personal access token/.test(error.message) && !error.message.includes('secretpart'));
     const fineGrained = join(configDir, 'fine-grained');
     await writeFile(fineGrained, 'github_pat_secretpart_0123456789');
     assert.throws(() => appModeConfigFromEnv(env({ PRO_BOARD_TOKEN_FILE: fineGrained }), boards), error =>

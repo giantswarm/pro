@@ -56,6 +56,10 @@ if (process.argv.includes('--self-update')) {
       // The token's scopes and the board's owner are checked before pro serves anything.
       try {
         await appMode.boardToken.ready();
+        // The board's items show only from the App's repositories on its owner.
+        if (!await appMode.app.installation(appMode.boardToken.owner)) {
+          throw new Error(`the App is not installed on ${appMode.boardToken.owner}, the owner of ${appMode.boardToken.board}`);
+        }
       } catch (error) {
         logger.error(`Board token: ${error.message}`);
         process.exit(1);

@@ -129,8 +129,9 @@ export class Lane {
    *   - refusal(method, path, params): why this request may not be sent, or null
    *   - conditional(): whether a cached answer may be revalidated now
    *   - check({status, headers, conditional}): throws a LaneRefusal on an answer the credential must not use
-   *   - view(): {key, filter(path, body)}: what a 200 body is cut to before it is cached or answered, and the
-   *     cache key part that tells one cut from another
+   *   - view(scope): {key, filter(path, body)}: what a 200 body is cut to before it is cached or answered,
+   *     and the cache key part that tells one cut from another; `scope` is the request's
+   *   A guarded lane follows no redirect: the redirect itself is the answer.
    */
   constructor({
     installationId, owner, apiUrl, token, dropToken = () => {},
@@ -177,12 +178,13 @@ export class Lane {
    * @param {(kind: string, cost: number) => void} [request.onCharge] - Told what the request cost
    * @param {boolean} [request.readsOnly] - Refuse writes: the account has no installation of the App
    * @param {AbortSignal} [request.signal] - Gives the request up while it waits or runs
+   * @param {*} [request.scope] - What a guarded lane's view cuts this request's answer to
    * @returns {Promise<{status: number, headers: Object, body: Buffer, cache: string}>}
    * @throws {LaneRefusal}
    */
-  async send({ method = 'GET', url, headers = {}, body, priority, maxWaitMs, onCharge, readsOnly = false, signal }) {
+  async send({ method = 'GET', url, headers = {}, body, priority, maxWaitMs, onCharge, readsOnly = false, signal, scope }) {
     try {
-      const job = this.prepare({ method, url, headers, body, priority, maxWaitMs, onCharge, readsOnly, signal });
+      const job = this.prepare({ method, url, headers, body, priority, maxWaitMs, onCharge, readsOnly, signal, scope });
       return await new Promise((resolve, reject) => {
         job.resolve = resolve;
         job.reject = reject;
@@ -196,7 +198,7 @@ export class Lane {
   }
 
   /** Validate and classify a request, refusing it before it is queued. */
-  prepare({ method, url, headers, body, priority, maxWaitMs, onCharge, readsOnly, signal }) {
+  prepare({ method, url, headers, body, priority, maxWaitMs, onCharge, readsOnly, signal, scope }) {
     signal?.throwIfAborted();
     method = method.toUpperCase();
     const target = new URL(url, this.api);
@@ -245,7 +247,7 @@ export class Lane {
     const job = {
       method, target, path, kind, isWrite, priority,
       cost: isWrite ? WRITE_COST : READ_COST,
-      headers: keptHeaders(headers), body, onCharge, signal,
+      headers: keptHeaders(headers), body, onCharge, signal, scope,
       deadline: now + (maxWaitMs ?? this.maxWaitMs)
     };
     const wait = this.estimateWait(job, now);
@@ -353,7 +355,7 @@ export class Lane {
   /** Send one job upstream, through the conditional cache. */
   async dispatch(job) {
     // One view for the whole job: the body it caches is cut as its key says.
-    const view = this.guard?.view();
+    const view = this.guard?.view(job.scope);
     const cacheKey = job.method === 'GET' ? `${job.target.href} ${job.headers.accept ?? ''}${view ? ` ${view.key}` : ''}` : null;
     const cached = cacheKey ? this.cache.get(cacheKey) : null;
     const callerEtag = job.headers['if-none-match'];
@@ -394,11 +396,10 @@ export class Lane {
       this.stats.sent++;
       this.noteBudget(response.headers);
       const location = response.headers.get('location');
-      if (![301, 302, 307, 308].includes(response.status) || !location || !['GET', 'HEAD'].includes(job.method) || hop >= 2) break;
+      if (this.guard || ![301, 302, 307, 308].includes(response.status) || !location || !['GET', 'HEAD'].includes(job.method) || hop >= 2) break;
       const next = new URL(location, target);
       const nextPath = `/${next.pathname.slice(this.api.pathname.length)}`;
       if (next.origin !== this.api.origin || !next.pathname.startsWith(this.api.pathname) || FORBIDDEN_PATH.test(nextPath)) break;
-      if (this.guard?.refusal(job.method, nextPath, next.searchParams)) break;
       await response.arrayBuffer();
       this.charge(job, this.clock.now());
       target = next;

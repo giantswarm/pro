@@ -1,3 +1,6 @@
+{{- if and .Values.app.boardToken.board (not .Values.app.enabled) }}
+{{- fail "app.boardToken.board needs App mode (app.enabled: true)" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -300,8 +300,10 @@ pro refuses to start when:
   board;
 - the board isn't exactly one entry of `PRO_EXTRA_BOARDS`, or its node ID
   differs from GitHub's;
-- the token isn't a classic personal access token whose scopes are exactly
-  `repo` and `read:project`. A fine-grained token can't read a user's board.
+- the token isn't a classic personal access token (`ghp_…`) whose scopes are
+  exactly `repo` and `read:project`. A fine-grained token can't read a user's
+  board;
+- the App isn't installed on the board's owner.
 
 **The risk.** A token with only `read:project` sees the board's items without
 their content: no title, no URL, no repository. So the board token needs
@@ -326,10 +328,14 @@ through the lane endpoint devctl uses:
   anew, for its scopes.
 - **Only the App's repositories.** An item stays only when its repository is
   one the App's installation on the board's owner can read
-  (`GET /installation/repositories`). Draft issues and items from other
-  repositories are dropped before anything is cached, logged, counted or
+  (`GET /installation/repositories`, read for every call). Every board query
+  asks GitHub for those repositories only (`repo:a,b`), so a page's size and
+  cost say nothing about other items. Draft issues and any item from another
+  repository are also dropped before anything is cached, logged, counted or
   answered. The board can hold issues of other private repositories, and
-  those never leave pro.
+  those never leave pro. A repository removed from the installation drops
+  out on the next call.
+- **No redirects.** The token's lane follows none: a redirect is an error.
 - **No quiet gaps.** An item without its content, such as a redacted one, is
   an error, not an empty board. So is a spent rate budget: GitHub's refusal
   pauses the token's lane, and reads fail until the reset.

@@ -208,8 +208,9 @@ export class LaneCredential {
    * This call's credential for the board token's board: the same shape as a
    * LaneCredential for the REST reads, sent through the board token's lane,
    * whose guard refuses everything but the board's project, fields and items.
+   * @param {Set<string>} repositories - The App's repositories, lowercase owner/name: the only ones this call's items may come from
    */
-  forBoardToken() {
+  forBoardToken(repositories) {
     const { boardToken } = this.appMode;
     if (!boardToken) throw new Error('App mode reads no board with a board token: PRO_BOARD_TOKEN_BOARD is unset');
     return {
@@ -217,7 +218,7 @@ export class LaneCredential {
       baseUrl: this.baseUrl,
       send: async ({ method = 'GET', url, signal }) => {
         try {
-          return await this.through(boardToken.lane, { method, url, signal });
+          return await this.through(boardToken.lane, { method, url, signal, scope: repositories });
         } catch (error) {
           if (!(error instanceof LaneRefusal)) throw error;
           return refusalResponse(error);

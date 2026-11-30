@@ -54,6 +54,7 @@ export function scopeProblem(header) {
 function tokenProblem(token) {
   if (!token) return 'the file is empty';
   if (token.startsWith('github_pat_')) return `the file holds a fine-grained token, which can't read a board owned by a user account; use ${WANTED}`;
+  if (!token.startsWith('ghp_')) return `the file holds no classic personal access token (ghp_...); use ${WANTED}`;
   if (/\s/.test(token)) return 'the file holds more than one word; it must hold the token alone';
   return null;
 }
@@ -161,8 +162,6 @@ export class BoardToken {
     // GitHub's Link headers name the owner by ID: learnt from the verified board.
     this.ownerId = null;
     this.checkedAt = -Infinity;
-    this.repositories = null;
-    this.repositoriesKey = '';
     this.verified = null;
     this.lane = new Lane({
       installationId: 'board-token',
@@ -223,17 +222,6 @@ export class BoardToken {
     this.ownerId = owner.id;
   }
 
-  /**
-   * The App's repositories, owner/name: the only ones the board's items
-   * may come from. Called before every board read.
-   * @param {string[]} names
-   */
-  keepRepositories(names) {
-    const repositories = new Set(names.map(name => name.toLowerCase()));
-    this.repositories = repositories;
-    this.repositoriesKey = createHash('sha256').update([...repositories].sort().join('\n')).digest('hex').slice(0, 16);
-  }
-
   /** The path below the board, or null for a path outside it. */
   below(path) {
     const lower = path.toLowerCase();
@@ -265,24 +253,31 @@ export class BoardToken {
     return this.clock.now() - this.checkedAt < SCOPE_CHECK_MS;
   }
 
-  /** Every answer names exactly the token's scopes, except a 304 to a revalidation. */
+  /**
+   * Every answer names exactly the token's scopes, except a 304 to a
+   * revalidation and GitHub's own failure, whose body is never used.
+   */
   check({ status, headers, conditional }) {
     const scopes = headers.get('x-oauth-scopes');
-    if (status === 304 && conditional && scopes === null) return;
+    if (scopes === null && ((status === 304 && conditional) || status >= 500)) return;
     const problem = status === 401
       ? 'GitHub refused it (401): it is wrong, expired or revoked'
       : scopeProblem(scopes);
     if (problem) {
       this.checkedAt = -Infinity;
-      throw new LaneRefusal('board-token', `The board token of ${this.board} was not used: ${problem}`, { status: 403 });
+      throw new LaneRefusal('board-token', `The board token of ${this.board} is refused: ${problem}`, { status: 403 });
     }
     this.checkedAt = this.clock.now();
   }
 
-  /** Item answers keep only items of the App's repositories, cut before the lane caches them. */
-  view() {
-    const repositories = this.repositories;
-    return { key: this.repositoriesKey, filter: (path, body) => this.cut(path, body, repositories) };
+  /**
+   * Item answers keep only items of the request's repositories, the App's,
+   * cut before the lane caches them; the cache key tells one set from another.
+   * @param {Set<string>} [repositories] - Lowercase owner/name
+   */
+  view(repositories) {
+    const key = repositories ? createHash('sha256').update([...repositories].sort().join('\n')).digest('hex').slice(0, 16) : '';
+    return { key, filter: (path, body) => this.cut(path, body, repositories) };
   }
 
   cut(path, body, repositories) {

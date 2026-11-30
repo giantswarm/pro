@@ -79,3 +79,10 @@ tests:
                   path: token
       - isNull:
           path: spec.template.spec.containers[1].volumeMounts
+  - it: refuses a board token without App mode
+    set:
+      app.enabled: false
+      app.boardToken.board: users/example/projects/1
+    asserts:
+      - failedTemplate:
+          errorMessage: "app.boardToken.board needs App mode (app.enabled: true)"
