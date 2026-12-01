@@ -127,7 +127,7 @@ export function createMCPServer({ appMode } = {}) {
           throw new Error(`pro accepts calls only for ${appMode.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
         }
         // With writes off, App mode makes no write: the tool stays listed, with its
-        // write annotations, so a dry run can hold and record the call.
+        // write annotations, so a caller can tell it from the reads.
         if (!appMode.writes && tool.annotations?.readOnlyHint !== true) {
           throw new Error(`Writes are off in App mode (PRO_WRITES unset): ${name} changes GitHub and was not run.`);
         }

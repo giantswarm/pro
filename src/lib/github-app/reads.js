@@ -1,10 +1,10 @@
 /**
  * list_issues and get_issue_details in App mode (docs/app-mode.md): REST
  * reads through the installation's lane, so an unchanged board or issue
- * answers from a 304. Entries are structured for runs: every field they read
- * is always present, `issue` is the issue's URL (the subject a trigger keys
- * on, which the issue tools take as issueUrl), and `claim` is the winning
- * claim marker or null.
+ * answers from a 304. Entries are structured for muster Workflows: every
+ * field they read is always present, `issue` is the issue's URL (which the
+ * issue tools take as issueUrl), and `claim` is the winning claim marker or
+ * null.
  */
 
 import { BOARDS, DEFAULT_BOARD, resolveBoardId } from '../project.js';
@@ -533,7 +533,7 @@ export async function getIssueDetailsAsApp(args, credential) {
     state: String(issue.state || '').toUpperCase(),
     closed: issue.state === 'closed',
     closedAt: issue.closed_at ?? null,
-    // Closed by the workspace App: a run's doing, not a person's.
+    // Closed by the workspace App: a workflow's doing, not a person's.
     closedByApp: issue.state === 'closed' && issue.closed_by?.login === app.bot,
     assignee: firstAssignee(issue),
     assignees: (issue.assignees || []).map(user => user.login).filter(Boolean),
