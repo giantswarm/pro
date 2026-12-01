@@ -263,7 +263,7 @@ export async function handleListIssues(args, extra) {
 export const getIssueDetailsTool = {
   name: 'get_issue_details',
   annotations: READ_ONLY,
-  description: `Get detailed information about a specific issue, by its board item ID or by the issue's URL (on the board named by \`board\`, default "roadmap"), including repository metadata, title, description, comments, assignees, labels, field values, and its relations: the issues that block it (blockedBy), that it blocks (blocking) and that it relates to (relatesTo), the first ${DETAIL_RELATIONS_PAGE} of each with their state. Relations that cannot be read leave the rest in place and are named in relationsError; a pull request or draft has none. In App mode (docs/app-mode.md) the answer is structured for runs instead: issue, status, priority, assignee, parent, openBlockedBy, claim, closed and closedByApp.`,
+  description: `Get detailed information about a specific issue, by its board item ID or by the issue's URL (on the board named by \`board\`, default "roadmap"), including repository metadata, title, description, comments, assignees, labels, field values, and its relations: the issues that block it (blockedBy), that it blocks (blocking) and that it relates to (relatesTo), the first ${DETAIL_RELATIONS_PAGE} of each with their state. Relations that cannot be read leave the rest in place and are named in relationsError; a pull request or draft has none. In App mode (docs/app-mode.md) the answer is structured for muster Workflows instead: issue, status, priority, assignee, parent, openBlockedBy, claim, closed and closedByApp.`,
   inputSchema: {
     type: 'object',
     properties: {

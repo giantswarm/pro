@@ -183,8 +183,8 @@ theirs from the MCP request's `_meta["giantswarm.io/priority"]`.
   pause is passed to its caller unchanged.
 - **Primary reserve.** Below the reserve, `starting` and `metrics` get
   `429 X-Lane-Refused: reserve`.
-- **Observations.** A read that a trigger or observation polls answers
-  `_meta.nextPollMs`, so muster spaces its polls instead of filling the queue:
+- **Observations.** A read that a caller polls answers `_meta.nextPollMs`,
+  so the caller spaces its polls instead of filling the queue:
 
   ```
   nextPollMs = max(10,000, 60,000 × roundPoints / (0.8 × pointsPerMinute), pause left)
@@ -209,8 +209,8 @@ With `PRO_WRITES` unset, pro refuses writes, behind three locks:
 1. The lane refuses every method other than GET and HEAD, and every GraphQL
    document holding a mutation. It answers
    `403 X-Lane-Refused: writes-off`.
-2. pro's write tools stay listed with their write annotations, so muster can
-   hold and record them, but they refuse to run.
+2. pro's write tools stay listed with their write annotations, so a caller
+   can tell them from the reads, but they refuse to run.
 3. The installation token can only read.
 
 ### A second replica

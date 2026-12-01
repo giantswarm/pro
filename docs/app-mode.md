@@ -153,7 +153,7 @@ Over stdio there is no caller to check: the local process is trusted.
 
 **muster's side lands separately.** Forwarding the principal's token to an
 MCPServer with `spec.auth.principalAudience` comes in a muster change for
-giantswarm/muster#1730. Until it lands, runs can't call App mode over HTTP:
+giantswarm/muster#1730. Until it lands, nothing can call App mode over HTTP:
 pro has no other way to verify the organization, and it doesn't fall back to
 trusting the network.
 
@@ -173,8 +173,8 @@ For Projects V2 boards, pro serves every tool in App mode with the usual names a
   in one GraphQL call.
 - **Every other read** sends its GraphQL or REST requests through the same
   lanes, as the App. GraphQL requests go to the home installation's lane.
-- **The writes** stay listed with their write annotations, so muster's dry
-  run can hold and record them. While `PRO_WRITES` is unset they
+- **The writes** stay listed with their write annotations, so a caller can
+  tell them from the reads. While `PRO_WRITES` is unset they
   refuse to run, before any GitHub call. The lane refuses writes too
   ([github-lane.md](github-lane.md#while-writes-are-off)).
 
@@ -187,8 +187,8 @@ token is pending. See [Repository issue boards](extra-boards.md#repository-issue
 
 A read answers `structuredContent` (the same JSON as its text) and `_meta`:
 
-- `nextPollMs`: when to poll this read again. muster's triggers and
-  observations pace by it.
+- `nextPollMs`: when to poll this read again. A caller that polls the
+  read paces by it.
 - `github`: `{rest, graphql}`, the points this call cost.
 
 A call names its priority class in `_meta["giantswarm.io/priority"]`:
@@ -197,11 +197,11 @@ A call names its priority class in `_meta["giantswarm.io/priority"]`:
 
 ### `list_issues` entries
 
-Every field a run reads is always present:
+Every field a muster Workflow reads is always present:
 
 | Field | |
 |---|---|
-| `issue` | The issue's URL: a trigger's key and subject, which `get_issue_details`, `update_issue_field` and the claim tools take as `issueUrl` |
+| `issue` | The issue's URL, which `get_issue_details`, `update_issue_field` and the claim tools take as `issueUrl` |
 | `itemId` (and `id`) | The board item's node ID, or the issue's node ID on a repository issue board |
 | `title`, `number`, `url`, `repo` | |
 | `state`, `closed` | `OPEN` or `CLOSED`; `closed` as a boolean |
@@ -225,7 +225,7 @@ read), `truncated` and `nextCursor`.
 |---|---|
 | `issue`, `itemId`, `board`, `number`, `title`, `body`, `url`, `repo`, `author` | |
 | `state`, `closed`, `closedAt` | |
-| `closedByApp` | Closed by the workspace App: a run's doing, not a person's |
+| `closedByApp` | Closed by the workspace App: a workflow's doing, not a person's |
 | `status`, `priority`, `fields` | From its item on `board` (on a repository issue board, the same values as `list_issues`). `''`, the unset priority and `{}` when it isn't on the board |
 | `assignee`, `assignees`, `labels` | |
 | `createdAt`, `updatedAt` | `updatedAt` as in `list_issues` |
