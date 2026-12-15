@@ -1,13 +1,17 @@
 /**
- * App mode: pro acting on GitHub as the installation's workspace GitHub App
- * (docs/app-mode.md). pro holds the App and one lane per installation,
+ * App mode: pro acting on GitHub through the installation's workspace GitHub
+ * App (docs/app-mode.md). pro holds the App and one lane per installation,
  * and hands each tool call a LaneCredential: the value the tools thread as
  * their `token`, which sends every request through the lane of the account
- * it touches.
+ * it touches. An organization's principal acts as the App's installation; a
+ * person acts with their own user access token of the App, through a lane of
+ * their own (persons.js).
  */
 
 import { GitHubApp } from './app.js';
 import { BoardToken, boardTokenConfigFromEnv } from './board-token.js';
+import { Persons } from './persons.js';
+import { logger } from '../logger.js';
 import { BOARDS } from '../project.js';
 import {
   Lane, LaneRefusal, PRIORITIES, DEFAULT_REST_POINTS_PER_MINUTE, DEFAULT_GRAPHQL_POINTS_PER_MINUTE,
@@ -15,6 +19,9 @@ import {
 } from './lane.js';
 
 export const DEFAULT_API_URL = 'https://api.github.com';
+
+/** How long a failed read of the App's identity (GET /app) is believed before it is tried again. */
+const IDENTITY_RETRY_MS = 60_000;
 
 /**
  * The account a REST path belongs to, or null for a path without one.
@@ -33,6 +40,7 @@ export class AppMode {
    * @param {string} config.privateKeyFile
    * @param {string} config.homeOwner - The account the workspace App and boards live on
    * @param {string} [config.organization] - The organization identified by the configured principal clients
+   * @param {string} [config.appSlug] - The App's slug (GITHUB_APP_SLUG); read from GET /app when unset
    * @param {string[]} [config.claimAppSlugs] - Accepted foreign claim App slugs, lowercase
    * @param {string} [config.apiUrl]
    * @param {boolean} [config.writes]
@@ -82,6 +90,10 @@ export class AppMode {
     // Claims by issue, valid while the issue's updatedAt and comment count stay.
     this.claimCache = new Map();
     this.labelWrites = new Map();
+    // A person's own lane and caches, by GitHub user ID (persons.js).
+    this.persons = new Persons(this);
+    // The App's identity for the person path: the read in flight, the last failure.
+    this.identityRead = { pending: null, failedAt: -Infinity, error: null, mismatch: false };
   }
 
   /** The lane of an installation, created on first use. */
@@ -133,6 +145,64 @@ export class AppMode {
   credential(options = {}) {
     return new LaneCredential(this, options);
   }
+
+  /**
+   * The credential of a person's tool call: their own user access token of
+   * the App, through their own lane. GitHub sees the person acting through
+   * the App and decides what they may do; PRO_WRITES doesn't apply.
+   * @param {{id: number, login: string, token: string}} person - As the person verifier confirmed it
+   * @param {Object} [options] - As for credential()
+   */
+  personCredential(person, options = {}) {
+    return new LaneCredential(this.persons.contextOf(person), options);
+  }
+
+  /**
+   * The slug of the App whose user access tokens a person may call with: pro's
+   * own, as GET /app answers for the App's JWT, read once at the first
+   * person's call, never at startup, so a GitHub outage leaves the principals'
+   * path alone. GITHUB_APP_SLUG must match it, and stands in for it while
+   * GET /app fails.
+   * @returns {Promise<string>}
+   * @throws {Error} When the slug is unknown, or GITHUB_APP_SLUG names another App
+   */
+  async personSlug() {
+    const configured = this.config.appSlug;
+    let own;
+    try {
+      own = (await this.ownIdentity()).slug;
+    } catch (error) {
+      if (configured) return configured;
+      throw new Error(`the slug of the GitHub App ${this.config.appId} is unknown (${error.message}): set GITHUB_APP_SLUG, or let pro read GET /app`);
+    }
+    if (configured && configured.toLowerCase() !== String(own).toLowerCase()) {
+      const message = `GITHUB_APP_SLUG is ${configured}, but PRO_APP_ID is the GitHub App ${own}: pro accepts only user access tokens of its own App`;
+      if (!this.identityRead.mismatch) logger.error(`Persons: every person is refused: ${message}`);
+      this.identityRead.mismatch = true;
+      throw new Error(message);
+    }
+    return own;
+  }
+
+  /** The App's identity from GET /app: one read at a time, a failed one tried again after IDENTITY_RETRY_MS. */
+  async ownIdentity() {
+    const now = this.config.clock?.now() ?? Date.now();
+    if (now - this.identityRead.failedAt < IDENTITY_RETRY_MS) throw this.identityRead.error;
+    this.identityRead.pending ??= this.app.app().then(identity => {
+      if (this.identityRead.error) logger.info(`Persons: read the GitHub App's identity again: ${identity.slug}`);
+      this.identityRead.error = null;
+      this.identityRead.failedAt = -Infinity;
+      return identity;
+    }, error => {
+      this.identityRead.failedAt = this.config.clock?.now() ?? Date.now();
+      this.identityRead.error = error;
+      logger.warn(`Persons: reading the GitHub App's identity (GET /app) failed, retried in ${IDENTITY_RETRY_MS / 1000} s: ${error.message}`);
+      throw error;
+    }).finally(() => {
+      this.identityRead.pending = null;
+    });
+    return this.identityRead.pending;
+  }
 }
 
 /**
@@ -152,6 +222,11 @@ export class LaneCredential {
     this.baseUrl = appMode.apiUrl;
     this.charged = charged;
     this.fetch = this.fetch.bind(this);
+  }
+
+  /** The person whose own grant this call acts with, or undefined for the App's installation. */
+  get person() {
+    return this.appMode.person;
   }
 
   /** Route an account-less path through this owner and count it toward the same tool call. */
@@ -284,10 +359,13 @@ export function appModeConfigFromEnv(env, boards = BOARDS) {
   if (!env.PRO_APP_PRIVATE_KEY_FILE) problems.push('PRO_APP_PRIVATE_KEY_FILE (the App private key from its Secret) is required');
   if (!env.PRO_APP_OWNER) problems.push('PRO_APP_OWNER (the account the App and the boards live on) is required');
   if (!env.PRO_APP_ORGANIZATION) problems.push('PRO_APP_ORGANIZATION (the organization identified by the configured principal clients) is required');
-  // App mode acts as the App: no person's token may be within reach, except
-  // the board token, which reads one board of a user account and nothing else.
-  for (const name of ['GITHUB_API_TOKEN', 'GITHUB_OAUTH_CLIENT_ID', 'OAUTH_BEARER_ONLY']) {
-    if (env[name]) problems.push(`${name} must be unset: App mode acts only as the App, never with a person's token`);
+  // pro reaches GitHub through the App: as its installation, or with a
+  // person's own user access token of it, which arrives only as the bearer of
+  // that person's call (persons.js). No other token may be within reach,
+  // except the board token, which reads one board of a user account and
+  // nothing else. OAUTH_BEARER_ONLY may stay: the App serves persons anyway.
+  for (const name of ['GITHUB_API_TOKEN', 'GITHUB_OAUTH_CLIENT_ID']) {
+    if (env[name]) problems.push(`${name} must be unset: with the App, pro reaches GitHub only through the App, as its installation or with a person's own user access token of it`);
   }
   const number = (name, fallback) => {
     if (env[name] === undefined || env[name] === '') return fallback;
@@ -300,6 +378,7 @@ export function appModeConfigFromEnv(env, boards = BOARDS) {
     privateKeyFile: env.PRO_APP_PRIVATE_KEY_FILE,
     homeOwner: env.PRO_APP_OWNER,
     organization: env.PRO_APP_ORGANIZATION,
+    appSlug: env.GITHUB_APP_SLUG?.trim() || undefined,
     claimAppSlugs: env.PRO_CLAIM_APP_SLUGS?.split(',').map(slug => slug.trim().toLowerCase()).filter(Boolean),
     apiUrl: env.GITHUB_API_URL || DEFAULT_API_URL,
     writes: env.PRO_WRITES === 'true',

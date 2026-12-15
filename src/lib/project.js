@@ -150,9 +150,12 @@ export const BOARDS = { ...BUILT_IN_BOARDS, ...parseExtraBoards(process.env.PRO_
  * The board keys, for the `board` argument of the tools.
  */
 export const BOARD_NAMES = Object.keys(BOARDS);
+// A repository issue board is read through the App's lanes, as its
+// installation or with a person's grant of it: without the App's key
+// (bearer-only, GITHUB_API_TOKEN) pro has neither.
 if (!process.env.PRO_APP_ID) {
   const key = BOARD_NAMES.find(name => BOARDS[name].kind === 'issues');
-  if (key) throw new Error(`PRO_EXTRA_BOARDS: repository issue board '${key}' requires App mode (PRO_APP_ID)`);
+  if (key) throw new Error(`PRO_EXTRA_BOARDS: repository issue board '${key}' requires App mode (PRO_APP_ID): pro reads it only through its GitHub App, as the App's installation or with a person's grant of the App`);
 }
 
 /**

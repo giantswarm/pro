@@ -27,9 +27,26 @@ const SUPPORTED = 'Status, state, assignee and labels';
 
 async function repositoriesOf(board, credential) {
   if (board.repositories) return board.repositories;
-  const repos = await getPages(credential.forOwner(board.owner), `/installation/repositories?per_page=${PAGE_SIZE}`,
-    `Listing installation repositories for ${board.owner}`, data => data.repositories);
+  const repos = credential.person
+    ? await reachableRepositories(board.owner, credential)
+    : await getPages(credential.forOwner(board.owner), `/installation/repositories?per_page=${PAGE_SIZE}`,
+      `Listing installation repositories for ${board.owner}`, data => data.repositories);
   return repos.filter(repo => repo.owner.login.toLowerCase() === board.owner.toLowerCase()).map(repo => repo.name);
+}
+
+/**
+ * The repositories of the App's installation on `owner` that a person
+ * reaches, read with their own grant: a user access token can't list
+ * /installation/repositories.
+ */
+async function reachableRepositories(owner, credential) {
+  const { login } = credential.person;
+  const installations = await getPages(credential, `/user/installations?per_page=${PAGE_SIZE}`,
+    `Listing the App's installations ${login} reaches`, data => data.installations);
+  const installation = installations.find(found => sameName(found.account?.login ?? '', owner));
+  if (!installation) throw new Error(`${login} reaches no installation of the App on ${owner}`);
+  return getPages(credential, `/user/installations/${installation.id}/repositories?per_page=${PAGE_SIZE}`,
+    `Listing the repositories ${login} reaches through the App on ${owner}`, data => data.repositories);
 }
 
 const labelOptions = board => Object.entries(board.labels).map(([name, label]) => ({ name, label }));

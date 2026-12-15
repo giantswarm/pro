@@ -7,6 +7,8 @@
  *
  * The workspace App's markers always count. Foreign markers must be from
  * GitHub App bots other than GitHub Actions and match any configured slug list.
+ * A person's marker never counts, also when written through the App: only an
+ * App's installation can claim, and pro writes claims for principals only.
  * The lowest comment ID wins. After posting, claim_issue waits for its own
  * marker in the listing before deciding. Before reporting a loss, it deletes
  * its visible claims, including leftovers. unclaim_issue withdraws every

@@ -1,8 +1,14 @@
 # App mode
 
-In App mode, unattended runs read boards and issues as the installation's
-workspace GitHub App. Calls that use the same GitHub App installation share
-its API budget.
+In App mode, pro reaches GitHub through the installation's workspace GitHub
+App, for two kinds of caller at once, told apart by the bearer of each
+request:
+
+- **An organization's principal**, for unattended runs, acts as the App's
+  installation ([Callers](#callers)). Calls that use the same installation
+  share its API budget.
+- **A person**, who brings their own user access token of the App, acts as
+  themselves through the App ([Persons](#persons)).
 
 pro runs once per platform installation in its own namespace. Its copy of
 the workspace App key lives only in a Secret there. Only pro mounts it.
@@ -12,8 +18,11 @@ pro's lanes. [GitHub lane](github-lane.md) describes their shared API.
 ## Configuration
 
 App mode is on when `PRO_APP_ID` is set. The server refuses to start in App
-mode when `GITHUB_API_TOKEN`, `GITHUB_OAUTH_CLIENT_ID` or `OAUTH_BEARER_ONLY`
-is set too, so no person's token is within reach. The one exception is the
+mode when `GITHUB_API_TOKEN` or `GITHUB_OAUTH_CLIENT_ID` is set too: pro
+reaches GitHub only through the App, as its installation or with a person's
+own user access token of it, which arrives only as the bearer of that
+person's request. `OAUTH_BEARER_ONLY` may stay set; App mode serves persons
+anyway. The one exception is the
 [board token](#a-board-owned-by-a-user-account), which reads one board owned
 by a user account and nothing else.
 
@@ -27,15 +36,18 @@ by a user account and nothing else.
 | `PRO_APP_CALLER_ISSUER` | over HTTP | The installation's Dex, which issues the callers' tokens ([Callers](#callers)) |
 | `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client (chart default `pro`) |
 | `PRO_APP_CALLER_CLIENTS` | over HTTP | The organization's principal clients at Dex, comma-separated, e.g. `org-a-principal`: they map a token to `PRO_APP_ORGANIZATION` |
+| `GITHUB_APP_SLUG` | no | The App's slug: a person's bearer must be their user access token of this App. pro reads the slug from `GET /app` at the first person's call; this must match it, and stands in for it while `GET /app` fails. See [Persons](#persons). |
+| `OAUTH_ISSUER_URL` | no | pro's public URL. Set, pro serves protected resource metadata for persons and names it in its 401 challenges. |
 | `GITHUB_API_URL` | no | GitHub's REST API root, default `https://api.github.com` |
 | `PRO_REST_POINTS_PER_MINUTE` | no | The REST pace, default 600, at most 900 |
 | `PRO_GRAPHQL_POINTS_PER_MINUTE` | no | The GraphQL pace, default 1,000, at most 2,000 |
 | `PRO_CACHE_MB` | no | Each lane's conditional cache, default 64 |
 | `PRO_LANE_ADDRESS` | no | The loopback lane endpoint for devctl, for example `127.0.0.1:8081` |
-| `PRO_WRITES` | no | `true` lets writes through. Unset, every write is refused. |
+| `PRO_WRITES` | no | `true` lets the App's installation write. Unset, every write as the installation is refused. A person's writes go with their own grant: GitHub decides. |
 | `PRO_BOARD_TOKEN_BOARD`, `PRO_BOARD_TOKEN_FILE` | no | One board owned by a user account, read with a board token. See [A board owned by a user account](#a-board-owned-by-a-user-account). |
 
-In the chart, set `PRO_CLAIM_APP_SLUGS` through `env`.
+In the chart, set `PRO_CLAIM_APP_SLUGS` through `env`, and `GITHUB_APP_SLUG`
+and `OAUTH_ISSUER_URL` through `app.slug` and `app.publicUrl`.
 `app.enabled: true` configures the workspace App from `app.*` and runs one
 replica with strategy `Recreate`. It mounts the key Secret into pro's
 container only. `extraContainers` adds `devctl serve`, and
@@ -52,7 +64,7 @@ Existing cluster and namespace policies continue to govern pro's traffic.
 
 | Source | Destination | Allowed traffic |
 | --- | --- | --- |
-| muster | pro | TCP to `service.port` (default 8080) |
+| muster | pro | TCP to `service.port` (default 8080), for principals and persons |
 | muster | devctl in the same pod as pro | TCP to the target of the `devctl` entry in `service.extraPorts`, when present |
 | pro pod | Cluster DNS | TCP and UDP queries for `api.github.com` and the Dex issuer hostname |
 | pro pod | `api.github.com` | TCP 443 for the GitHub API |
@@ -105,7 +117,7 @@ networkPolicy:
 |---|---|
 | Organization projects: read | the board of an organization |
 | Issues: read | issues, their comments (claims), parents and dependencies |
-| Issues: write | Status updates and posting and withdrawing claims, when `PRO_WRITES=true` |
+| Issues: write | Status updates and posting and withdrawing claims, when `PRO_WRITES=true`; a person's issue writes |
 | Metadata: read | always granted |
 | Pull requests, Checks, Commit statuses, Actions, Contents: read | devctl's PR verdicts, through the lane |
 
@@ -113,7 +125,15 @@ With writes off, pro asks each token for `read` on every permission the
 installation grants. A token minted while writes are off can't write, whatever the App
 may do.
 
+A person's user access token can do what both the App and the person may:
+the App's permissions cap what pro does for a person, and the person's own
+access caps it further.
+
 ## Callers
+
+This section is about an organization's principal, which acts as the App's
+installation. A person's request is told apart by its bearer, a user access
+token of the App, and checked as [Persons](#persons) describes.
 
 pro learns the calling organization from one place: a verified token for its
 own audience. It never takes it from an argument, a header or a repository
@@ -145,9 +165,11 @@ pro's Dex client lists the principal clients in `trustedPeers`.
   principal client is refused.
 
 pro returns 401 before any GitHub request if a required claim is missing,
-the principal is unknown, a person signed in, or the audience is wrong.
-Every tool call and resource read checks the verified organization again.
-The caller's token stays in pro.
+the principal is unknown, a person signed in, or the audience is wrong. A
+bearer that is neither a signed token nor a person's user access token
+(`ghu_…`) is answered 401 too. Every tool call and resource read of a
+principal checks the verified organization again. The caller's token stays
+in pro.
 
 Over stdio there is no caller to check: the local process is trusted.
 
@@ -156,6 +178,70 @@ MCPServer with `spec.auth.principalAudience` comes in a muster change for
 giantswarm/muster#1730. Until it lands, nothing can call App mode over HTTP:
 pro has no other way to verify the organization, and it doesn't fall back to
 trusting the network.
+
+## Persons
+
+The same process serves a person next to the organization's principal. A
+person reaches pro through muster with their grant of pro's GitHub App, and
+needs no Dex token for pro.
+
+**The bearer.** A person's request carries their user access token of the
+App (`ghu_…`) as `Authorization: Bearer`. muster holds that grant for the
+person and refreshes it.
+
+**What pro checks.** Before it uses the token, pro asks GitHub whose it is
+(`GET /user`) and which installations it reaches (`GET /user/installations`).
+GitHub lists only the issuing App's installations for a user access token,
+so they must all be pro's own App's: the App of `PRO_APP_ID`. pro reads its
+slug from `GET /app` with the App's JWT, once.
+A token of another App, an OAuth App or a personal access token is answered
+401. A verified token is believed for five minutes.
+
+pro reads the slug at the first person's request, never at startup, so a
+GitHub outage doesn't stop the pod or the principal's calls. While the slug
+is unknown, a person's request is answered 500 with the reason, before their
+token goes anywhere, and pro tries `GET /app` again after a minute.
+`GITHUB_APP_SLUG` stands in for it while `GET /app` fails. If it names
+another App than the key's, pro refuses every person and logs why.
+
+**How pro acts.** With the person's own token: GitHub sees the person acting
+through the App, and decides what they may read and write. pro never serves
+a person's request with an installation token or the board token. Each
+person gets a lane of their own, keyed by their GitHub user ID. It has the
+same pacing, refusals and conditional cache as an installation's lane, at
+`PRO_REST_POINTS_PER_MINUTE` and `PRO_GRAPHQL_POINTS_PER_MINUTE`, and spends
+the person's own rate budget. Its cache holds up to an eighth of
+`PRO_CACHE_MB`. No cached answer is shared between persons, or between a
+person and the App. A person's lane and caches are dropped after 30 minutes
+without a request.
+
+**What a person gets.** The same tools, resources and answers as the
+principal, including `_meta.nextPollMs` and `_meta.github` from their own
+lane:
+
+- **Writes.** `PRO_WRITES` governs the App's installation only. A person's
+  writes go with their grant: GitHub allows or refuses each one, as in
+  bearer-only mode.
+- **The organization.** A person's request isn't checked against
+  `PRO_APP_ORGANIZATION`, which names the principal's organization.
+- **Repository issue boards.** A board without `repositories` reads the
+  repositories the person reaches in the App's installation on its owner
+  (`GET /user/installations/{id}/repositories`).
+  See [Repository issue boards](extra-boards.md#repository-issue-boards).
+- **Claims.** A person reads claims as the principal does.
+  [`claim_issue` and `unclaim_issue`](#claims) refuse a person's request
+  before any GitHub request.
+- **A board owned by a user account.** No App can read one, a person's grant
+  through it included. A person's read of the board token's board goes to
+  GitHub with their own token, and GitHub refuses it.
+
+**Discovery.** With `OAUTH_ISSUER_URL`, pro serves RFC 9728 protected
+resource metadata at `/.well-known/oauth-protected-resource[/mcp]`, naming
+`https://github.com/login/oauth` as the authorization server, as bearer-only
+mode does. Its 401 challenges point at it. Without `OAUTH_ISSUER_URL`, pro
+serves none, and its 401 challenges are as before.
+
+Over stdio there are no persons.
 
 ## Tools
 
@@ -175,8 +261,9 @@ For Projects V2 boards, pro serves every tool in App mode with the usual names a
   lanes, as the App. GraphQL requests go to the home installation's lane.
 - **The writes** stay listed with their write annotations, so a caller can
   tell them from the reads. While `PRO_WRITES` is unset they
-  refuse to run, before any GitHub call. The lane refuses writes too
-  ([github-lane.md](github-lane.md#while-writes-are-off)).
+  refuse to run for the principal, before any GitHub call. The lane refuses writes too
+  ([github-lane.md](github-lane.md#while-writes-are-off)). A person's
+  writes go with their own grant.
 
 A repository issue board serves `list_issues`, `get_issue_details`,
 `get_board_schema`, its schema resource and `update_issue_field` for Status.
@@ -269,9 +356,17 @@ which installation executes the issue:
   `{removed, claim}`. `removed` counts the deletions and `claim` is the
   remaining winner, or `null`. A repeat can return zero deletions.
 
-Both tools are listed in every mode. Running them requires App mode,
-`PRO_WRITES=true` and an installation on the repository owner. Both return
-the same JSON in the text response and in `structuredContent`.
+Both tools are listed in every mode. Running them requires App mode, an
+organization's principal as the caller, `PRO_WRITES=true` and an installation
+on the repository owner. Both return the same JSON in the text response and
+in `structuredContent`.
+
+**Not for persons.** A marker written with a person's grant is that
+person's comment, attributed to the App. Counting it would let anyone who has
+authorized the App and may comment on an issue where the App is installed
+write a claim that reads as the workspace's own. A claim would no longer say
+which installation executes the issue. So only App bots' markers count, and
+pro refuses to write one for a person.
 
 ## A board owned by a user account
 

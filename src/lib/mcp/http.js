@@ -18,11 +18,18 @@
  * exist; RFC 9728 protected resource metadata names GitHub as the
  * authorization server.
  *
- * In App mode (options.appMode, docs/app-mode.md) the server acts as the
- * workspace GitHub App: every MCP request must carry the own token of one
- * of the organization's principal clients for pro's audience
- * (PRO_APP_CALLER_*, PRO_APP_ORGANIZATION), verified against its OIDC issuer
- * and never used towards GitHub.
+ * In App mode (options.appMode, docs/app-mode.md) the server reaches GitHub
+ * through the workspace GitHub App, for two kinds of caller, told apart by
+ * the bearer of each request:
+ *   - an organization's principal: the own token of one of its principal
+ *     clients for pro's audience (PRO_APP_CALLER_*, PRO_APP_ORGANIZATION),
+ *     verified against its OIDC issuer and never used towards GitHub. pro
+ *     acts as the App's installation.
+ *   - a person: their user access token of pro's own App (`ghu_`), confirmed
+ *     at GitHub and then used for that person's call (docs/app-mode.md#persons).
+ *     With OAUTH_ISSUER_URL, RFC 9728 metadata names GitHub as its
+ *     authorization server, as in bearer-only mode.
+ * Any other bearer is answered 401 before any GitHub request.
  *
  * When none of the above is set, runs without auth (env var token mode).
  *
@@ -30,7 +37,7 @@
  * following the recommended pattern from the MCP SDK.
  *
  * Endpoints:
- *   POST/GET/DELETE /mcp  - MCP streamable HTTP endpoint (auth required when OAuth or bearer-only auth is enabled)
+ *   POST/GET/DELETE /mcp  - MCP streamable HTTP endpoint (auth required in App mode and when OAuth or bearer-only auth is enabled)
  *   GET /healthz           - Liveness probe (always 200)
  *   GET /readyz            - Readiness probe (200 when server is connected)
  */
@@ -83,12 +90,36 @@ export async function startHTTPServer(options = {}) {
   let bearerAuthMiddleware = null;
 
   if (appMode) {
-    // appModeConfigFromEnv already refused OAuth and a person's token here.
+    // appModeConfigFromEnv already refused the OAuth proxy and a token that isn't the App's.
     const { requireBearerAuth } = await import('@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js');
+    const { InvalidTokenError } = await import('@modelcontextprotocol/sdk/server/auth/errors.js');
     const { callerConfigFromEnv, createCallerVerifier } = await import('../github-app/callers.js');
+    const { createGitHubTokenVerifier } = await import('../auth/provider.js');
     const callers = options.callers ?? callerConfigFromEnv(process.env, appMode.organization);
-    bearerAuthMiddleware = requireBearerAuth({ verifier: createCallerVerifier(callers, options.callerVerifierOptions) });
-    logger.info(`App mode: MCP callers need the own token of one of ${callers.organization}'s principal clients (${callers.clients.join(', ')}) at ${callers.issuer}, for ${callers.audience}`);
+    const principals = createCallerVerifier(callers, options.callerVerifierOptions);
+    // A person: a user access token of pro's own App, confirmed at GitHub
+    // before pro uses it for that person's call and nothing else.
+    const persons = createGitHubTokenVerifier({
+      appSlug: () => appMode.personSlug(),
+      apiUrl: appMode.apiUrl,
+      fetch: appMode.config.fetch
+    });
+    // The metadata names pro's public URL: without one, none is served, and
+    // the principals' 401 stays as it was.
+    const resourceMetadataUrl = process.env.OAUTH_ISSUER_URL
+      ? await serveProtectedResourceMetadata(app, endpoint, new URL(process.env.OAUTH_ISSUER_URL))
+      : undefined;
+    bearerAuthMiddleware = requireBearerAuth({
+      verifier: {
+        async verifyAccessToken(token) {
+          if (token.startsWith('ghu_')) return persons.verifyAccessToken(token);
+          if (token.split('.').length === 3) return principals.verifyAccessToken(token);
+          throw new InvalidTokenError(`The bearer is neither the own token of one of ${callers.organization}'s principal clients nor a user access token of pro's GitHub App`);
+        }
+      },
+      resourceMetadataUrl
+    });
+    logger.info(`App mode: MCP callers need the own token of one of ${callers.organization}'s principal clients (${callers.clients.join(', ')}) at ${callers.issuer}, for ${callers.audience}, or a person's user access token of the GitHub App ${appMode.config.appSlug ?? '(its slug read from GET /app at the first such call)'}`);
   } else if (oauthClientId && oauthClientSecret) {
     const { mcpAuthRouter, createOAuthMetadata } = await import('@modelcontextprotocol/sdk/server/auth/router.js');
     const { metadataHandler } = await import('@modelcontextprotocol/sdk/server/auth/handlers/metadata.js');
@@ -136,28 +167,12 @@ export async function startHTTPServer(options = {}) {
     logger.info('OAuth 2.1 enabled — MCP clients must authenticate via GitHub');
   } else if (process.env.OAUTH_BEARER_ONLY === 'true') {
     const { requireBearerAuth } = await import('@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js');
-    const { metadataHandler } = await import('@modelcontextprotocol/sdk/server/auth/handlers/metadata.js');
-    const { createGitHubTokenVerifier, GITHUB_AUTHORIZATION_SERVER } = await import('../auth/provider.js');
+    const { createGitHubTokenVerifier } = await import('../auth/provider.js');
 
-    // The public URL doubles as the resource identifier's origin.
     const publicUrl = new URL(process.env.OAUTH_ISSUER_URL || `http://localhost:${port}`);
-    const resourceUrl = new URL(endpoint, publicUrl);
-    const protectedResourceMetadata = {
-      resource: resourceUrl.href,
-      authorization_servers: [GITHUB_AUTHORIZATION_SERVER],
-      scopes_supported: ['repo', 'project', 'read:org'],
-      bearer_methods_supported: ['header'],
-      resource_name: 'Giant Swarm PRO MCP Server'
-    };
-    // RFC 9728: path-specific document first (what the WWW-Authenticate
-    // challenge points at), root document as the fallback clients probe.
-    const metadataPath = `/.well-known/oauth-protected-resource${endpoint}`;
-    app.use(metadataPath, metadataHandler(protectedResourceMetadata));
-    app.use('/.well-known/oauth-protected-resource', metadataHandler(protectedResourceMetadata));
-
     bearerAuthMiddleware = requireBearerAuth({
       verifier: createGitHubTokenVerifier({ appSlug: process.env.GITHUB_APP_SLUG || undefined }),
-      resourceMetadataUrl: new URL(metadataPath, publicUrl).href
+      resourceMetadataUrl: await serveProtectedResourceMetadata(app, endpoint, publicUrl)
     });
 
     logger.info(`Bearer-only auth enabled — MCP clients present GitHub tokens obtained elsewhere${process.env.GITHUB_APP_SLUG ? `, user access tokens of the GitHub App ${process.env.GITHUB_APP_SLUG} only` : ''}; no authorization server is run`);
@@ -310,4 +325,30 @@ export async function startHTTPServer(options = {}) {
   process.on('SIGTERM', shutdown);
 
   return httpServer;
+}
+
+/**
+ * Serve RFC 9728 protected resource metadata naming GitHub as the
+ * authorization server, for callers that bring a person's GitHub token.
+ * @param {import('express').Express} app
+ * @param {string} endpoint - The MCP endpoint path
+ * @param {URL} publicUrl - The server's public URL, the resource identifier's origin
+ * @returns {Promise<string>} The URL the WWW-Authenticate challenge points at
+ */
+async function serveProtectedResourceMetadata(app, endpoint, publicUrl) {
+  const { metadataHandler } = await import('@modelcontextprotocol/sdk/server/auth/handlers/metadata.js');
+  const { GITHUB_AUTHORIZATION_SERVER } = await import('../auth/provider.js');
+  const protectedResourceMetadata = {
+    resource: new URL(endpoint, publicUrl).href,
+    authorization_servers: [GITHUB_AUTHORIZATION_SERVER],
+    scopes_supported: ['repo', 'project', 'read:org'],
+    bearer_methods_supported: ['header'],
+    resource_name: 'Giant Swarm PRO MCP Server'
+  };
+  // RFC 9728: path-specific document first (what the WWW-Authenticate
+  // challenge points at), root document as the fallback clients probe.
+  const metadataPath = `/.well-known/oauth-protected-resource${endpoint}`;
+  app.use(metadataPath, metadataHandler(protectedResourceMetadata));
+  app.use('/.well-known/oauth-protected-resource', metadataHandler(protectedResourceMetadata));
+  return new URL(metadataPath, publicUrl).href;
 }

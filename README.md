@@ -78,30 +78,31 @@ Note: this skips the global binary, so `pro --self-update` won't be available.
 
 ### HTTP transport authentication
 
-With `--transport=streamable-http` the server picks one of three modes:
+With `--transport=streamable-http` the server picks one of four modes:
 
 | Mode | Configuration | Who holds the GitHub credential |
 | --- | --- | --- |
 | Env token | `GITHUB_API_TOKEN` only | the server (one identity for every caller) |
 | OAuth 2.1 | `GITHUB_OAUTH_CLIENT_ID` + `GITHUB_OAUTH_CLIENT_SECRET` (+ `OAUTH_ISSUER_URL`) | this server, acting as authorization server in front of GitHub; each caller signs in through it |
 | Bearer-only | `OAUTH_BEARER_ONLY=true` (+ `OAUTH_ISSUER_URL`) | the caller: every `/mcp` request carries a GitHub token as bearer, verified via the GitHub API and used for that request. No `/authorize`, `/token`, `/register`; `/.well-known/oauth-protected-resource[/mcp]` names `https://github.com/login/oauth` as the authorization server. Made for an MCP aggregator such as muster that holds the person's GitHub grant itself. |
+| App | `PRO_APP_ID` and the App's key, `PRO_APP_CALLER_*` (+ `GITHUB_APP_SLUG`, `OAUTH_ISSUER_URL`) | the GitHub App, for two callers chosen by the bearer of each request: an organization's principal (a Dex token for pro's audience) acts as the App's installation; a person (their user access token of the App, `ghu_…`) acts with that token through the App. See [App mode](docs/app-mode.md). |
 
-In the OAuth and bearer-only modes GitHub calls run as the caller, so board
-changes are attributed to the person. Scoped tokens (classic OAuth, classic
-PAT) must cover `repo`, `project` and `read:org` (a wider scope counts:
-`admin:org` or `write:org` for `read:org`); GitHub App user-to-server tokens
-and fine-grained PATs have no scopes -- GitHub reports an empty scope list for
-them -- and are accepted as they are, GitHub enforcing their permissions on
-each call.
+In the OAuth and bearer-only modes, and for a person in App mode, GitHub
+calls run as the caller, so board changes are attributed to the person.
+Scoped tokens (classic OAuth, classic PAT) must cover `repo`, `project` and
+`read:org` (a wider scope counts: `admin:org` or `write:org` for
+`read:org`); GitHub App user-to-server tokens and fine-grained PATs have no
+scopes -- GitHub reports an empty scope list for them -- and are accepted as
+they are, GitHub enforcing their permissions on each call.
 
 ### Environment Variables
 
 - `GITHUB_API_TOKEN` (required for stdio and the env-token HTTP mode): GitHub PAT with `project:write` and `repo:write` scopes.
 - `OAUTH_BEARER_ONLY` (optional, HTTP transport): `true` selects the bearer-only mode described above.
-- `GITHUB_APP_SLUG` (optional, bearer-only mode): the slug of the GitHub App whose user access tokens alone are accepted (`giantswarm-pro`, pro's own App, installed on every repository of the organization). Every write is then the person's own, capped by that App's permissions on the repository at hand; a token of another App, an OAuth App or a PAT is answered 401.
+- `GITHUB_APP_SLUG` (optional, bearer-only and App mode): the slug of the GitHub App whose user access tokens alone are accepted (`giantswarm-pro`, pro's own App, installed on every repository of the organization). Every write is then the person's own, capped by that App's permissions on the repository at hand; a token of another App, an OAuth App or a PAT is answered 401. In App mode pro reads the slug from `GET /app`; this must match it, and stands in while that read fails.
 - `HTTP_PORT` (optional): Port for HTTP transport (default: 8080).
 - `PRO_EXTRA_BOARDS` (optional): JSON object of further boards to serve next to the built-in ones; see [Extra boards](docs/extra-boards.md).
-- Set `PRO_APP_ID` to enable App mode for unattended runs. pro reads as the installation's workspace GitHub App. See [App mode](docs/app-mode.md) and [The GitHub lane](docs/github-lane.md).
+- Set `PRO_APP_ID` to enable App mode: pro reaches GitHub through the installation's workspace GitHub App, as its installation for an organization's principal and with their own user access token for a person. See [App mode](docs/app-mode.md) and [The GitHub lane](docs/github-lane.md).
 - `PRO_VERSION` (set by the Helm chart): the version the server reports in its startup log and MCP `serverInfo`, the image tag the chart deploys. Unset, the server reports the `package.json` version, which the npm package carries from its release tag; a checkout reports `0.0.0-dev`.
 
 ## Transport Modes
