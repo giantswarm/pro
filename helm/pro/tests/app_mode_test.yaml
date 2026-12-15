@@ -86,3 +86,48 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "app.boardToken.board needs App mode (app.enabled: true)"
+  - it: leaves the person path's slug to GET /app and serves no metadata by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: GITHUB_APP_SLUG
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: OAUTH_ISSUER_URL
+  - it: passes the App's slug and pro's public URL for persons
+    set:
+      app.slug: example-app
+      app.publicUrl: https://pro.example.org
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GITHUB_APP_SLUG
+            value: example-app
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ISSUER_URL
+            value: https://pro.example.org
+  - it: refuses an env entry that app.slug sets too
+    set:
+      app.slug: example-app
+      env:
+        - name: GITHUB_APP_SLUG
+          value: other-app
+    asserts:
+      - failedTemplate:
+          errorMessage: "env sets GITHUB_APP_SLUG, which app.slug sets: keep one"
+  - it: refuses an env entry that app.publicUrl sets too
+    set:
+      app.publicUrl: https://pro.example.org
+      env:
+        - name: OAUTH_ISSUER_URL
+          value: https://elsewhere.example.org
+    asserts:
+      - failedTemplate:
+          errorMessage: "env sets OAUTH_ISSUER_URL, which app.publicUrl sets: keep one"

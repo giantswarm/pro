@@ -6,6 +6,9 @@
  * Classic personal access tokens (ghp_) read boards as GitHub lets them: with
  * X-OAuth-Scopes on every answer but a 304, and an item's content only with
  * `repo`. An installation token can't read a board of a user account.
+ * A person's user access token of an App (ghu_) reads and writes what both the
+ * person and the App's installation on the account reach, and lists only its
+ * App's installations; its comments are the person's, through the App.
  * Every request is recorded, with the token it carried.
  *
  * Named *.test.js so it is never published; its own test below checks the
@@ -47,6 +50,7 @@ export class FakeGitHub {
     this.installations = new Map(); // account login (lower) -> { id, appId, account, type, permissions }
     this.tokens = new Map();        // token -> { installationId, permissions }
     this.classicTokens = new Map(); // ghp_ token -> { login, scopes, contentless?, exhausted? }
+    this.userTokens = new Map();    // ghu_ token -> { id, login, appId, repositories? }
     this.budget = new Map();        // installationId -> { core, graphql } used
     this.boards = new Map();        // `${owner}/${number}` -> board
     this.issues = new Map();        // 'o/r#n' -> issue
@@ -81,6 +85,27 @@ export class FakeGitHub {
       id, appId: String(appId), account, type, repositories,
       permissions: permissions ?? { issues: 'write', organization_projects: 'read', metadata: 'read', pull_requests: 'write' }
     });
+  }
+
+  /**
+   * A person's user access token of an App.
+   * @param {string} token - ghu_…
+   * @param {{id: number, login: string, appId: number, repositories?: Object<string, string[]>}} person -
+   *   `repositories` by account: what the person reaches there; unset, every repository of the installation
+   */
+  addUserToken(token, person) {
+    this.userTokens.set(token, person);
+  }
+
+  /** The installation of an App on an account, or undefined. */
+  installationOf(appId, account) {
+    return this.installations.get(`${appId} ${String(account).toLowerCase()}`);
+  }
+
+  /** The repositories of an installation a person reaches. */
+  reachable(person, installation) {
+    const own = person.repositories?.[installation.account];
+    return own ? installation.repositories.filter(name => own.includes(name)) : installation.repositories;
   }
 
   addBoard({ owner, number, nodeId, fields, ownerType = 'Organization', ownerId }) {
@@ -301,8 +326,9 @@ export class FakeGitHub {
     const auth = req.headers.authorization || '';
     const token = /^Bearer (ghs_\S+)$/.exec(auth)?.[1] ?? null;
     const classic = /^Bearer (ghp_\S+)$/.exec(auth)?.[1] ?? null;
+    const userToken = /^Bearer (ghu_\S+)$/.exec(auth)?.[1] ?? null;
     const record = {
-      method: req.method, path: url.pathname, search: url.search, auth, token, classic,
+      method: req.method, path: url.pathname, search: url.search, auth, token, classic, userToken,
       installation: token ? this.tokens.get(token)?.installationId : undefined,
       ifNoneMatch: req.headers['if-none-match'], body, status: 0
     };
@@ -346,11 +372,17 @@ export class FakeGitHub {
 
     if (classic) return this.handleClassic(req, res, url, record, this.classicTokens.get(classic));
 
-    // --- Installation endpoints ---
-    const grant = token ? this.tokens.get(token) : null;
+    // --- Installation endpoints, and a person's through their App ---
+    const person = userToken ? this.userTokens.get(userToken) : null;
+    const grant = person ? { person, permissions: { issues: 'write' } } : token ? this.tokens.get(token) : null;
     if (!grant) return send(401, { message: 'Bad credentials' });
-    const used = this.budget.get(grant.installationId) ?? { core: 0, graphql: 0 };
-    this.budget.set(grant.installationId, used);
+    // The installation a request on an account goes through: a token's own, or a person's App's there.
+    const installationFor = account => (person
+      ? this.installationOf(person.appId, account)
+      : [...this.installations.values()].find(i => i.id === grant.installationId));
+    const budgetKey = person ? `user ${person.login}` : grant.installationId;
+    const used = this.budget.get(budgetKey) ?? { core: 0, graphql: 0 };
+    this.budget.set(budgetKey, used);
     const resource = url.pathname === '/graphql' ? 'graphql' : 'core';
     const limitHeaders = () => ({
       'x-ratelimit-limit': '5000',
@@ -415,7 +447,8 @@ export class FakeGitHub {
 
     if (!['GET', 'HEAD'].includes(req.method)) {
       const denied = () => send(403, { message: 'Resource not accessible by integration' });
-      const installation = [...this.installations.values()].find(i => i.id === grant.installationId);
+      const account = /^\/repos\/([^/]+)\//.exec(url.pathname)?.[1];
+      const installation = installationFor(account);
       if (grant.permissions?.issues !== 'write' || !installation) return denied();
       const post = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/.exec(url.pathname);
       if (req.method === 'POST' && post && installation.account === post[1]) {
@@ -423,7 +456,8 @@ export class FakeGitHub {
         if (!this.issues.has(ref)) return send(404, { message: 'Not Found' });
         const app = this.apps.get(installation.appId);
         const comment = this.addComment(ref, {
-          body: JSON.parse(body).body, appId: app.id, user: { login: `${app.slug}[bot]`, type: 'Bot' }
+          body: JSON.parse(body).body, appId: app.id,
+          user: person ? { login: person.login, type: 'User' } : { login: `${app.slug}[bot]`, type: 'Bot' }
         });
         return send(201, comment, limitHeaders());
       }
@@ -465,17 +499,38 @@ export class FakeGitHub {
         link: page * size < items.length ? `<${next.href}>; rel="next"` : undefined });
     };
     if (url.pathname === '/installation/repositories') {
+      if (person) return send(403, { message: 'You must authenticate with an installation access token in order to list repositories for an installation.' });
       const install = [...this.installations.values()].find(i => i.id === grant.installationId);
       const repos = install.repositories.map(name => ({ name, owner: { login: install.account } }));
       return paged(repos, repositories => ({ total_count: repos.length, repositories }));
     }
 
+    if (person && url.pathname === '/user') {
+      return answer({ body: { id: person.id, login: person.login, type: 'User' } });
+    }
+    if (person && url.pathname === '/user/installations') {
+      const app = this.apps.get(String(person.appId));
+      const found = [...this.installations.values()]
+        .filter(i => i.appId === String(person.appId) && this.reachable(person, i).length > 0)
+        .map(i => ({ id: i.id, app_id: Number(i.appId), app_slug: app.slug, account: { login: i.account, type: i.type } }));
+      return paged(found, installations => ({ total_count: found.length, installations }));
+    }
+    const userRepos = /^\/user\/installations\/(\d+)\/repositories$/.exec(url.pathname);
+    if (person && userRepos) {
+      const install = [...this.installations.values()].find(i => String(i.id) === userRepos[1] && i.appId === String(person.appId));
+      if (!install) return send(404, { message: 'Not Found' });
+      const repos = this.reachable(person, install).map(name => ({ name, owner: { login: install.account } }));
+      return paged(repos, repositories => ({ total_count: repos.length, repositories }));
+    }
+
     const repoIssues = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(url.pathname);
     if (repoIssues) {
-      // As for a private repository: invisible outside the token's installation.
-      const install = [...this.installations.values()].find(i => i.id === grant.installationId);
+      // As for a private repository: invisible outside the token's installation,
+      // and to a person outside what they reach of it.
       const [repoOwner, repoName] = repoIssues[1].split('/');
-      if (install.account.toLowerCase() !== repoOwner.toLowerCase() || !install.repositories.some(name => name.toLowerCase() === repoName.toLowerCase())) {
+      const install = installationFor(repoOwner);
+      const visible = install ? (person ? this.reachable(person, install) : install.repositories) : [];
+      if (!install || install.account.toLowerCase() !== repoOwner.toLowerCase() || !visible.some(name => name.toLowerCase() === repoName.toLowerCase())) {
         return send(404, { message: 'Not Found' });
       }
       const state = url.searchParams.get('state') ?? 'open';
@@ -530,7 +585,13 @@ export class FakeGitHub {
     const pulls = /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(url.pathname);
     if (pulls) return answer({ body: [{ number: 7, state: 'open' }] });
     const user = /^\/users\/([^/]+)$/.exec(url.pathname);
-    if (user) return answer({ body: { login: user[1], type: 'User' } });
+    if (user) {
+      // An account the fake knows keeps its kind; any other is a user.
+      const login = user[1].toLowerCase();
+      const type = [...this.installations.values()].find(i => i.account.toLowerCase() === login)?.type
+        ?? [...this.boards.values()].find(b => b.owner.toLowerCase() === login)?.ownerType ?? 'User';
+      return answer({ body: { login: user[1], type } });
+    }
     return send(404, { message: 'Not Found' });
   }
 }

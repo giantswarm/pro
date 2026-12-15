@@ -74,6 +74,14 @@ spec:
               value: {{ required "app.organization is required in App mode" .organization | quote }}
             - name: PRO_APP_CALLER_CLIENTS
               value: {{ required "app.callers.clients (the organization's principal clients) is required in App mode" (join "," .callers.clients) | quote }}
+            {{- if .slug }}
+            - name: GITHUB_APP_SLUG
+              value: {{ .slug | quote }}
+            {{- end }}
+            {{- if .publicUrl }}
+            - name: OAUTH_ISSUER_URL
+              value: {{ .publicUrl | quote }}
+            {{- end }}
             - name: PRO_REST_POINTS_PER_MINUTE
               value: {{ .restPointsPerMinute | quote }}
             - name: PRO_GRAPHQL_POINTS_PER_MINUTE
@@ -90,6 +98,12 @@ spec:
             {{- end }}
             {{- end }}
             {{- range .Values.env }}
+            {{- if and (eq .name "GITHUB_APP_SLUG") $.Values.app.slug }}
+            {{- fail "env sets GITHUB_APP_SLUG, which app.slug sets: keep one" }}
+            {{- end }}
+            {{- if and (eq .name "OAUTH_ISSUER_URL") $.Values.app.publicUrl }}
+            {{- fail "env sets OAUTH_ISSUER_URL, which app.publicUrl sets: keep one" }}
+            {{- end }}
             {{- if ne .name "GITHUB_API_TOKEN" }}
             - {{- toYaml . | nindent 14 }}
             {{- end }}

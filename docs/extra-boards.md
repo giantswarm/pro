@@ -82,15 +82,18 @@ bearer-only modes. A private board is visible only to the people GitHub shows it
 to, so on a shared deployment every caller sees the board's key, but only those
 with access to the project can use it.
 
-In App mode, the workspace App reads an organization's board. No App can read
-a board owned by a user account: one such board can be read with a board
-token, see [A board owned by a user account](app-mode.md#a-board-owned-by-a-user-account).
+In App mode, the workspace App reads an organization's board for the
+organization's principal, and a person reads it with their own grant of the
+App ([Persons](app-mode.md#persons)). No App can read a board owned by a user
+account: for the principal, one such board can be read with a board token, see
+[A board owned by a user account](app-mode.md#a-board-owned-by-a-user-account).
 
 ## Repository issue boards
 
 In App mode, a board with `"kind": "issues"` serves the issues of repositories
-under one user or organization. It needs an `owner` and takes no project `id`
-or `number`. Its optional `name` defaults to `<Key> Board`.
+under one user or organization, to the organization's principal and to
+persons alike. It needs an `owner` and takes no project `id` or `number`. Its
+optional `name` defaults to `<Key> Board`.
 
 ```json
 {
@@ -107,7 +110,9 @@ or `number`. Its optional `name` defaults to `<Key> Board`.
 
 Set `repositories` to a list of short repository names to restrict the board.
 Omit it to include every repository the App's installation on `owner` can read.
-pro reads the installation's repository list and each repository's issue pages
+For a person, that is the repositories of the installation the person reaches,
+read with their grant (`GET /user/installations/{id}/repositories`).
+pro reads the repository list and each repository's issue pages
 conditionally. Unchanged pages cost no primary rate-limit points.
 
 | `signal` | How pro reads Status | How `update_issue_field` writes Status |
@@ -129,7 +134,8 @@ leave labels alone. Repository issue statuses are in public preview.
   same case and emoji variations as project field options.
 - `get_issue_details` and `update_issue_field` accept an `issueUrl` or an
   `itemId`, the issue's node ID. Supply the board key with either form.
-  Updates require `PRO_WRITES=true` and only support `Status`.
+  Updates only support `Status`. The principal's need `PRO_WRITES=true`; a
+  person's go with their own grant, and GitHub decides.
 - `get_board_schema` and `{key}://schema` show one field, `Status`. Label
   options carry their label in configuration order. Repository status options
   carry their category key. pro reads them in repository order and keeps the
@@ -137,4 +143,8 @@ leave labels alone. Repository issue statuses are in public preview.
   five minutes. An update uses the options available in the target repository.
 
 Other tools are refused when called on a repository issue board. pro also
-refuses to start with this board kind outside App mode.
+refuses to start with this board kind outside App mode: it reads such a board
+only through the App, as its installation or with a person's grant of it, and
+without the App's key (`PRO_APP_ID`) it has neither. Bearer-only mode serves
+persons with their token directly, through no lane, which reads no repository
+issue board.

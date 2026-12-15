@@ -30,6 +30,11 @@ export const unclaimIssueTool = {
 
 async function claimContext(issueUrl, credential) {
   if (!credential) throw new Error('Claims are written by the workspace GitHub App; App mode only.');
+  if (credential.person) {
+    // A marker written with a person's grant is the person's comment, which
+    // never counts as a claim: only the App's installation writes claims.
+    throw new Error(`Claims are written by the workspace GitHub App for its organization's principals: ${credential.person.login}'s call acts with their own grant of the App, and a marker it wrote would not count as a claim.`);
+  }
   const issue = parseIssueRef(issueUrl);
   const { app, organization, config } = credential.appMode;
   const installation = await app.installation(issue.owner);

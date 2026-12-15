@@ -13,7 +13,8 @@
  * Optional environment variables:
  *   - HTTP_PORT: Port for HTTP transport (default: 8080)
  *   - PRO_EXTRA_BOARDS: JSON object of further boards to serve (docs/extra-boards.md)
- *   - PRO_APP_ID enables reads as the installation's workspace GitHub App (docs/app-mode.md)
+ *   - PRO_APP_ID reaches GitHub through the installation's workspace GitHub App, as its
+ *     installation for an organization's principal and with their own token for a person (docs/app-mode.md)
  */
 
 import { startMCPServer } from '../src/lib/mcp/server.js';
@@ -51,7 +52,7 @@ if (process.argv.includes('--self-update')) {
   }
   const appMode = appModeConfig ? new AppMode(appModeConfig) : undefined;
   if (appMode) {
-    logger.info(`App mode: acting as GitHub App ${appModeConfig.appId} on ${appModeConfig.homeOwner}, writes ${appMode.writes ? 'on' : 'off'}`);
+    logger.info(`App mode: acting as GitHub App ${appModeConfig.appId} on ${appModeConfig.homeOwner}, the installation's writes ${appMode.writes ? 'on' : 'off'}`);
     if (appMode.boardToken) {
       // The token's scopes and the board's owner are checked before pro serves anything.
       try {

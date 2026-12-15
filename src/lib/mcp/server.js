@@ -53,7 +53,8 @@ const toolsByName = new Map(tools.map(tool => [tool.name, tool]));
  * Create and configure the MCP server
  * @param {Object} [options]
  * @param {import('../github-app/app-mode.js').AppMode} [options.appMode] - App mode: act
- *   as the workspace GitHub App through its lanes (docs/app-mode.md)
+ *   through the workspace GitHub App's lanes (docs/app-mode.md), as its installation
+ *   for an organization's principal, with their own grant for a person
  * @returns {Server} - Configured MCP server instance
  */
 export function createMCPServer({ appMode } = {}) {
@@ -105,7 +106,9 @@ export function createMCPServer({ appMode } = {}) {
           throw new Error(`Repository issue board '${args.board}' (kind "issues") supports updating only Status, got '${args.fieldName}'`);
         }
       }
-      if (appMode?.boardToken && appMode.boardToken.boardKey === args?.board) {
+      // A person's call acts with their own grant of the App (HTTP only).
+      const person = appMode ? extra?.authInfo?.extra?.person : undefined;
+      if (appMode?.boardToken && appMode.boardToken.boardKey === args?.board && !person) {
         // The board token reads the board's fields and items, and nothing else.
         const supported = ['list_issues', 'get_issue_details', 'get_board_schema'];
         if (!supported.includes(name)) throw new Error(`${name} is unavailable on board '${args.board}': App mode reads it with a board token, which reads only its fields and items`);
@@ -120,18 +123,26 @@ export function createMCPServer({ appMode } = {}) {
       const tool = toolsByName.get(name);
       let credential;
       if (appMode) {
-        // The calling organization comes only from the verified token (HTTP);
-        // stdio has no caller to check.
-        const organization = extra?.authInfo?.extra?.organization;
-        if (extra?.authInfo && organization !== appMode.organization) {
-          throw new Error(`pro accepts calls only for ${appMode.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
+        const priority = request.params._meta?.[PRIORITY_META_KEY];
+        if (person) {
+          // A person acts with their own user access token of the App, which
+          // the verifier confirmed: GitHub decides what they may read and
+          // write, so neither the organization nor PRO_WRITES applies.
+          credential = appMode.personCredential({ ...person, token: extra.authInfo.token }, { priority });
+        } else {
+          // The calling organization comes only from the verified token (HTTP);
+          // stdio has no caller to check.
+          const organization = extra?.authInfo?.extra?.organization;
+          if (extra?.authInfo && organization !== appMode.organization) {
+            throw new Error(`pro accepts calls only for ${appMode.organization}: the call's verified organization is ${organization ?? 'unknown'}.`);
+          }
+          // With writes off, the App's installation makes no write: the tool stays
+          // listed, with its write annotations, so a caller can tell it from the reads.
+          if (!appMode.writes && tool.annotations?.readOnlyHint !== true) {
+            throw new Error(`Writes are off in App mode (PRO_WRITES unset): ${name} changes GitHub and was not run.`);
+          }
+          credential = appMode.credential({ priority });
         }
-        // With writes off, App mode makes no write: the tool stays listed, with its
-        // write annotations, so a caller can tell it from the reads.
-        if (!appMode.writes && tool.annotations?.readOnlyHint !== true) {
-          throw new Error(`Writes are off in App mode (PRO_WRITES unset): ${name} changes GitHub and was not run.`);
-        }
-        credential = appMode.credential({ priority: request.params._meta?.[PRIORITY_META_KEY] });
         extra = { ...extra, authInfo: { ...extra?.authInfo, token: credential }, laneCredential: credential };
       }
 
@@ -188,14 +199,18 @@ export function createMCPServer({ appMode } = {}) {
     logger.info(`MCP: Reading resource: ${uri}`);
 
     try {
-      // App mode: the caller's own token never goes to GitHub, and only the
-      // configured organization can read through the workspace App.
-      if (appMode && extra?.authInfo && extra.authInfo.extra?.organization !== appMode.organization) {
+      // App mode: a principal's own token never goes to GitHub, and only the
+      // configured organization can read as the workspace App. A person reads
+      // with their own grant of the App.
+      const person = appMode ? extra?.authInfo?.extra?.person : undefined;
+      if (appMode && extra?.authInfo && !person && extra.authInfo.extra?.organization !== appMode.organization) {
         throw new Error(`pro accepts calls only for ${appMode.organization}.`);
       }
-      const context = appMode
-        ? { ...extra, authInfo: { ...extra?.authInfo, token: appMode.credential() } }
-        : extra;
+      let context = extra;
+      if (appMode) {
+        const credential = person ? appMode.personCredential({ ...person, token: extra.authInfo.token }) : appMode.credential();
+        context = { ...extra, authInfo: { ...extra?.authInfo, token: credential } };
+      }
       return await readResource(uri, context);
     } catch (error) {
       logger.error('MCP: Resource read error', {

@@ -58,7 +58,7 @@ function text(value) {
 /**
  * The board token of a board: set only for the one board of a user account
  * App mode reads with it (board-token.js).
- * @param {*} credential - The call's credential; a person's token has none
+ * @param {*} credential - The call's credential; a person's has none, nor has a plain token
  * @param {string} boardKey
  */
 export function boardTokenOf(credential, boardKey) {

@@ -500,6 +500,11 @@ export class Lane {
     ));
   }
 
+  /** Whether a request waits in the lane or is being sent. */
+  get busy() {
+    return this.pumping || PRIORITIES.some(priority => this.queues[priority].length > 0);
+  }
+
   /** The lane's numbers, as GET /_lane answers them. */
   state() {
     const now = this.clock.now();

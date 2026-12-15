@@ -39,7 +39,7 @@
 
 import { randomUUID } from 'crypto';
 import net from 'node:net';
-import { InvalidGrantError, UnsupportedGrantTypeError, InvalidTokenError, InsufficientScopeError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidGrantError, UnsupportedGrantTypeError, InvalidTokenError, InsufficientScopeError, ServerError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { logger } from '../logger.js';
 
 // TTL for authorization sessions (10 minutes)
@@ -57,6 +57,8 @@ const SCOPE_SATISFIED_BY = {
   project: ['project'],
   'read:org': ['read:org', 'write:org', 'admin:org']
 };
+// GitHub's REST API, where the bearer-only mode verifies tokens.
+const GITHUB_API_URL = 'https://api.github.com';
 // GitHub's OAuth authorization server, as the hosted GitHub MCP server names it
 // in its protected resource metadata. Used when this server runs as a plain
 // resource server (OAUTH_BEARER_ONLY) whose tokens come from GitHub directly.
@@ -121,19 +123,28 @@ export function isCimdUrl(clientId) {
  * Used by the OAuth provider (tokens this server issued) and by the
  * bearer-only mode (tokens a client such as muster obtained from GitHub).
  *
- * With `appSlug` (bearer-only mode, `GITHUB_APP_SLUG`) only a user access
- * token of that GitHub App is accepted: a `ghu_` token whose installations,
- * as GitHub lists them for a user token (`GET /user/installations`, only the
- * issuing App's), are all the App's. Every write is then the person's own,
- * capped by that App's permissions on the repository at hand; a token of any
- * other App, OAuth App or PAT is refused with 401.
+ * With `appSlug` (bearer-only mode, `GITHUB_APP_SLUG`; with the App, pro's
+ * own App, see AppMode.personSlug) only a user access token of that GitHub
+ * App is accepted: a `ghu_` token whose installations, as GitHub lists them
+ * for a user token (`GET /user/installations`, only the issuing App's), are
+ * all the App's. Every write is then the person's own, capped by that App's
+ * permissions on the repository at hand; a token of any other App, OAuth App
+ * or PAT is refused with 401. A slug that can't be learnt answers 500, not
+ * 401: the token may be fine.
  *
- * @param {{ appSlug?: string }} [options]
+ * The verified person comes back as `extra.person`, `{id, login}`.
+ *
+ * @param {Object} [options]
+ * @param {string|(() => Promise<string>)} [options.appSlug] - The App, or how to learn it
+ * @param {string} [options.apiUrl] - GitHub's REST API root, default https://api.github.com
+ * @param {Function} [options.fetch] - The HTTP client, default the global fetch at call time
  * @returns {{ verifyAccessToken(token: string): Promise<object>, sweep(now?: number): void }}
  */
-export function createGitHubTokenVerifier({ appSlug } = {}) {
+export function createGitHubTokenVerifier({ appSlug, apiUrl = GITHUB_API_URL, fetch: httpFetch } = {}) {
   // token → { authInfo, expiresAt }
   const tokenCache = new Map();
+  const api = apiUrl.replace(/\/+$/, '');
+  const request = (url, init) => (httpFetch ?? globalThis.fetch)(url, init);
 
   async function verifyAccessToken(token) {
     const cached = tokenCache.get(token);
@@ -141,7 +152,17 @@ export function createGitHubTokenVerifier({ appSlug } = {}) {
       return cached.authInfo;
     }
 
-    const res = await fetch('https://api.github.com/user', {
+    // The App first: without it, a person's token is not even sent to GitHub.
+    let slug = appSlug;
+    if (typeof appSlug === 'function') {
+      try {
+        slug = await appSlug();
+      } catch (error) {
+        throw new ServerError(`pro can't confirm a user access token of its GitHub App: ${error.message}`);
+      }
+    }
+
+    const res = await request(`${api}/user`, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
@@ -172,15 +193,16 @@ export function createGitHubTokenVerifier({ appSlug } = {}) {
 
     const user = await res.json();
 
-    if (appSlug) {
-      await requireAppUserToken(token, appSlug);
+    if (slug) {
+      await requireAppUserToken(token, slug, { api, request });
     }
 
     const authInfo = {
       token,
       clientId: user.login,
       scopes: grantedScopes,
-      expiresAt: Math.floor(Date.now() / 1000) + 3600 // 1 hour
+      expiresAt: Math.floor(Date.now() / 1000) + 3600, // 1 hour
+      extra: { person: { id: user.id, login: user.login } }
     };
 
     if (tokenCache.size >= TOKEN_CACHE_MAX) {
@@ -204,13 +226,14 @@ export function createGitHubTokenVerifier({ appSlug } = {}) {
  * Refuse a token that is not a user access token of the GitHub App `appSlug`.
  * @param {string} token
  * @param {string} appSlug
+ * @param {{api: string, request: Function}} github - The API root and the HTTP client
  */
-async function requireAppUserToken(token, appSlug) {
+async function requireAppUserToken(token, appSlug, { api, request }) {
   const refusal = `GitHub token is not a user access token of the GitHub App ${appSlug}`;
   if (!token.startsWith('ghu_')) {
     throw new InvalidTokenError(refusal);
   }
-  const res = await fetch('https://api.github.com/user/installations?per_page=100', {
+  const res = await request(`${api}/user/installations?per_page=100`, {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/vnd.github+json',
