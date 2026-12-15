@@ -81,8 +81,14 @@
                         }
                     }
                 },
+                "publicUrl": {
+                    "type": "string"
+                },
                 "restPointsPerMinute": {
                     "type": "integer"
+                },
+                "slug": {
+                    "type": "string"
                 }
             }
         },

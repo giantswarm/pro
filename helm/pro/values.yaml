@@ -87,6 +87,8 @@ affinity: {}
 # In App mode, deploy pro once per platform installation in its own namespace
 # (docs/app-mode.md). Recreate keeps one process in charge of each GitHub App
 # installation's lane (docs/github-lane.md). App mode omits GITHUB_API_TOKEN.
+# One pod serves an organization's principal, as the App's installation, and
+# persons, each with their own user access token of the App.
 app:
   enabled: false
   # The App's ID (or client ID), the account it and the boards live on, and
@@ -94,6 +96,14 @@ app:
   id: ""
   owner: ""
   organization: ""
+  # The App's slug: a person's bearer must be their user access token of this
+  # App (docs/app-mode.md#persons). pro reads it from GET /app at the first
+  # person's call; set, it must match and stands in while GET /app fails.
+  slug: ""
+  # pro's public URL, e.g. https://pro.example.org. Set, pro serves RFC 9728
+  # protected resource metadata for persons, naming GitHub as the
+  # authorization server, and points its 401 challenges at it.
+  publicUrl: ""
   # pro's copy of the App key lives only in this namespace, mounted only by pro.
   privateKeySecret:
     name: ""
