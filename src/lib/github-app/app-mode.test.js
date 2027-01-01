@@ -656,7 +656,118 @@ describe('the lane endpoint', () => {
   });
 });
 
+describe('App mode limited to repositories', () => {
+  const open = [];
+  const inScope = 'giantswarm/Repo-A#1';
+  const outside = 'giantswarm/secret#1';
+
+  before(async () => {
+    github = await new FakeGitHub().start();
+    dir = await mkdtemp(join(tmpdir(), 'pro-repositories-'));
+    await app(71, 'scoped-app');
+    github.install({ appId: 71, id: 7101, account: 'giantswarm', repositories: ['repo-a', 'repo-b', 'secret'] });
+    github.install({ appId: 71, id: 7102, account: 'org-b', repositories: ['repo-c'] });
+    github.addBoard({ ...ROADMAP, fields: FIELDS });
+    github.addIssue(inScope, { title: 'Listed' });
+    github.addIssue(outside, { title: 'Hidden title' });
+  });
+
+  after(async () => {
+    await Promise.all(open.map(server => new Promise(resolve => server.close(resolve))));
+    await github.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    github.requests = [];
+  });
+
+  const scoped = (options = {}) => appModeFor('scoped-app', { repositories: ['giantswarm/repo-a'], ...options });
+  const mints = () => github.requestsTo(/access_tokens$/).map(r => JSON.parse(r.body));
+  const laneOf = async appMode => {
+    const server = await startLaneServer(appMode, '127.0.0.1:0');
+    open.push(server);
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+
+  for (const writes of [false, true]) {
+    it(`mints every token for the configured repositories alone with writes ${writes ? 'on' : 'off'}`, async () => {
+      const client = await connect(scoped({ writes, repositories: ['giantswarm/repo-a', 'GiantSwarm/repo-b'] }));
+      const result = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: inScope } });
+      assert.strictEqual(result.isError, undefined, result.content[0].text);
+      assert.strictEqual(result.structuredContent.title, 'Listed');
+      assert.ok(mints().length > 0);
+      for (const body of mints()) {
+        assert.deepStrictEqual(body.repositories, ['repo-a', 'repo-b']);
+        assert.strictEqual(body.permissions?.issues, writes ? undefined : 'read');
+      }
+    });
+  }
+
+  it('refuses an issue of another repository, by its URL and by its node ID, and names nothing of it', async () => {
+    const client = await connect(scoped());
+    for (const args of [{ issueUrl: outside }, { board: 'labels', itemId: github.issues.get(outside).node_id }]) {
+      const result = await client.callTool({ name: 'get_issue_details', arguments: args });
+      assert.strictEqual(result.isError, true, JSON.stringify(args));
+      assert.doesNotMatch(JSON.stringify(result), /Hidden title/);
+    }
+    const unlimited = await connect(appModeFor('scoped-app'));
+    const result = await unlimited.callTool({ name: 'get_issue_details', arguments: { issueUrl: outside } });
+    assert.strictEqual(result.structuredContent.title, 'Hidden title', 'without the setting the installation reaches it');
+  });
+
+  it('limits devctl\'s requests through the lane endpoint too', async () => {
+    const lane = await laneOf(scoped());
+    assert.strictEqual((await fetch(`${lane}/repos/giantswarm/repo-a/pulls`)).status, 200);
+    assert.strictEqual((await fetch(`${lane}/repos/giantswarm/secret/pulls`)).status, 404);
+    const listed = await fetch(`${lane}/installation/repositories`, { headers: { 'x-lane-owner': 'giantswarm' } });
+    assert.deepStrictEqual((await listed.json()).repositories.map(r => r.name), ['repo-a']);
+  });
+
+  it('takes an account without a configured repository as one without the App', async () => {
+    const lane = await laneOf(scoped());
+    const response = await fetch(`${lane}/repos/org-b/repo-c/pulls`);
+    assert.strictEqual(response.status, 404);
+    assert.deepStrictEqual(github.requestsTo(/installations\/7102/), [], 'no token for that installation');
+    assert.ok(github.requests.filter(r => r.token).every(r => r.installation === 7101), 'its reads go through the home lane');
+    const listed = await fetch(`${lane}/installation/repositories`, { headers: { 'x-lane-owner': 'org-b' } });
+    assert.strictEqual(listed.headers.get('x-lane-refused'), 'not-installed');
+    assert.match((await listed.json()).message, /PRO_APP_REPOSITORIES names no repository on org-b/);
+    const claim = await (await connect(scoped({ writes: true }))).callTool({ name: 'claim_issue', arguments: { issueUrl: 'org-b/repo-c#1' } });
+    assert.match(claim.content[0].text, /PRO_APP_REPOSITORIES names no repository on org-b/);
+  });
+
+  it('reads nothing when GitHub refuses a configured repository', async () => {
+    const client = await connect(scoped({ repositories: ['giantswarm/repo-a', 'giantswarm/renamed'] }));
+    const result = await client.callTool({ name: 'get_issue_details', arguments: { issueUrl: inScope } });
+    assert.strictEqual(result.isError, true);
+    assert.match(result.content[0].text, /HTTP 422 There is at least one repository that does not exist.*PRO_APP_REPOSITORIES names repo-a, renamed there/);
+    assert.deepStrictEqual(github.requests.filter(r => r.token), []);
+  });
+});
+
 describe('appModeConfigFromEnv', () => {
+  const required = { PRO_APP_ID: '41', PRO_APP_PRIVATE_KEY_FILE: '/key', PRO_APP_OWNER: 'Org-A', PRO_APP_ORGANIZATION: 'org-a' };
+
+  it('reads the repositories, a short name on the home account, each once', () => {
+    assert.strictEqual(appModeConfigFromEnv(required).repositories, undefined);
+    assert.deepStrictEqual(appModeConfigFromEnv({ ...required, PRO_APP_REPOSITORIES: 'repo-a, org-a/Repo-A,org-b/repo.c,' }).repositories,
+      ['org-a/Repo-A', 'org-b/repo.c']);
+  });
+
+  it('refuses repositories that would widen or empty the reach by mistake', () => {
+    for (const [value, message] of [
+      ['', /names no repository/],
+      [' , ', /names no repository/],
+      ['repo-a,org-a/repo/b', /'org-a\/repo\/b' is neither/],
+      ['repo-a,..', /'\.\.' is neither/],
+      ['repo-a,*', /'\*' is neither/],
+      ['org-b/repo-a', /at least one repository on PRO_APP_OWNER \(Org-A\)/]
+    ]) {
+      assert.throws(() => appModeConfigFromEnv({ ...required, PRO_APP_REPOSITORIES: value }), message, value);
+    }
+  });
+
   it('is off without PRO_APP_ID', () => {
     assert.strictEqual(appModeConfigFromEnv({}), null);
   });

@@ -27,6 +27,17 @@ const INSTALLATION_TTL_MS = 60 * 60_000;
 const WRITE_ONLY_PERMISSIONS = new Set(['workflows', 'profile']);
 const API_VERSION = '2026-03-10';
 
+/** Repository names by their account's lowercase login, from a list of owner/name. */
+function repositoriesByAccount(repositories) {
+  const accounts = new Map();
+  for (const repository of repositories) {
+    const [owner, name] = repository.split('/');
+    const key = owner.toLowerCase();
+    accounts.set(key, [...(accounts.get(key) ?? []), name]);
+  }
+  return accounts;
+}
+
 export class GitHubApp {
   /**
    * @param {Object} options
@@ -34,14 +45,16 @@ export class GitHubApp {
    * @param {string} options.privateKeyFile - Path of the App's PEM private key
    * @param {string} options.apiUrl - GitHub's REST API root
    * @param {boolean} options.writes - false narrows every token to read
+   * @param {string[]} [options.repositories] - owner/name: the only repositories a token is minted for; unset, every one of the installation
    * @param {Function} [options.fetch]
    * @param {() => number} [options.now]
    */
-  constructor({ appId, privateKeyFile, apiUrl, writes, fetch = globalThis.fetch, now = () => Date.now() }) {
+  constructor({ appId, privateKeyFile, apiUrl, writes, repositories, fetch = globalThis.fetch, now = () => Date.now() }) {
     this.appId = String(appId);
     this.privateKeyFile = privateKeyFile;
     this.api = new URL(apiUrl.endsWith('/') ? apiUrl : `${apiUrl}/`);
     this.writes = writes;
+    this.repositories = repositories && repositoriesByAccount(repositories);
     this.httpFetch = fetch;
     this.now = now;
     this.installations = new Map();
@@ -96,12 +109,14 @@ export class GitHubApp {
   }
 
   /**
-   * The App's installation on an account, or null when it has none there.
+   * The App's installation on an account, or null when it has none there. An
+   * account none of the configured repositories is on counts as one without.
    * @param {string} owner - Organization or user login
    * @returns {Promise<{id: number, account: string, accountType: string, permissions: Object}|null>}
    */
   async installation(owner) {
     const key = owner.toLowerCase();
+    if (this.repositories && !this.repositories.has(key)) return null;
     const known = this.installations.get(key);
     if (known && this.now() < known.until) return known.installation;
 
@@ -125,10 +140,18 @@ export class GitHubApp {
     return found;
   }
 
+  /** Why installation() has none for an account: what a refusal tells its reader. */
+  absence(owner) {
+    return this.repositories && !this.repositories.has(owner.toLowerCase())
+      ? `PRO_APP_REPOSITORIES names no repository on ${owner}`
+      : `The App is not installed on ${owner}`;
+  }
+
   /**
    * A token provider for one installation: the cached token, or a new one
    * minted at most once at a time. With writes off, every permission the
-   * installation grants is asked for as read only.
+   * installation grants is asked for as read only. With repositories
+   * configured, the token covers only those: GitHub refuses it the others.
    * @param {Object} installation - From installation()
    * @returns {{token: () => Promise<string>, drop: () => void}}
    */
@@ -152,16 +175,24 @@ export class GitHubApp {
     // The installation as last read: its permissions may have changed.
     const current = this.installations.get(installation.account.toLowerCase())?.installation;
     const permissions = current?.id === installation.id ? current.permissions : installation.permissions;
-    const body = this.writes
-      ? undefined
-      : { permissions: Object.fromEntries(Object.keys(permissions).filter(name => !WRITE_ONLY_PERMISSIONS.has(name)).map(name => [name, 'read'])) };
-    const { status, data } = await this.request('POST', `/app/installations/${installation.id}/access_tokens`, body ?? {});
+    const body = {};
+    if (!this.writes) {
+      body.permissions = Object.fromEntries(Object.keys(permissions).filter(name => !WRITE_ONLY_PERMISSIONS.has(name)).map(name => [name, 'read']));
+    }
+    if (this.repositories) {
+      const names = this.repositories.get(installation.account.toLowerCase());
+      // Without names GitHub would mint a token for every repository.
+      if (!names?.length) throw new Error(`No configured repository is on ${installation.account}: no token is minted for it`);
+      body.repositories = names;
+    }
+    const { status, data } = await this.request('POST', `/app/installations/${installation.id}/access_tokens`, body);
     if (status === 404 || status === 422) {
       // Uninstalled, reinstalled or its permissions changed: look it up anew.
       this.installations.delete(installation.account.toLowerCase());
     }
     if (status !== 201 || !data?.token || !Date.parse(data.expires_at)) {
-      throw new Error(`Minting a token for installation ${installation.id} (${installation.account}) failed: HTTP ${status}${data?.message ? ` ${data.message}` : ''}`);
+      const names = status === 422 && body.repositories ? ` (PRO_APP_REPOSITORIES names ${body.repositories.join(', ')} there)` : '';
+      throw new Error(`Minting a token for installation ${installation.id} (${installation.account}) failed: HTTP ${status}${data?.message ? ` ${data.message}` : ''}${names}`);
     }
     const now = this.now();
     this.tokens.set(installation.id, {

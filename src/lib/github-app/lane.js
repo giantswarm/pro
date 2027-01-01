@@ -224,7 +224,7 @@ export class Lane {
       throw new LaneRefusal('writes-off', `Writes are off in App mode: ${kind === 'graphql' ? 'a GraphQL mutation' : `${method} ${path}`} was not sent`, { status: 403 });
     }
     if (isWrite && readsOnly) {
-      throw new LaneRefusal('not-installed', `The App is not installed on the account ${kind === 'graphql' ? 'this mutation' : path} is for: no write goes there through it`, { status: 403 });
+      throw new LaneRefusal('not-installed', `The App is not installed on the account ${kind === 'graphql' ? 'this mutation' : path} is for, or PRO_APP_REPOSITORIES names no repository on it: no write goes there`, { status: 403 });
     }
 
     priority = priority || (isWrite ? 'write' : 'continuing');

@@ -84,6 +84,12 @@
                 "publicUrl": {
                     "type": "string"
                 },
+                "repositories": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "restPointsPerMinute": {
                     "type": "integer"
                 },
