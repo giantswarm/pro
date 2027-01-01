@@ -63,6 +63,8 @@ Only the pro container mounts the Secret.
 - With writes off (`PRO_WRITES` unset), a token is
   minted with `read` on every permission the installation grants. So even
   the token itself can't write.
+- With `PRO_APP_REPOSITORIES` set, every token covers those repositories
+  alone ([app-mode.md](app-mode.md#repositories)), devctl's requests included.
 - The lane drops every incoming `Authorization`, `Cookie` and `Host` header,
   and sets `Authorization: Bearer <installation token>` on the request it
   sends upstream.

@@ -44,6 +44,7 @@ export class AppMode {
    * @param {string[]} [config.claimAppSlugs] - Accepted foreign claim App slugs, lowercase
    * @param {string} [config.apiUrl]
    * @param {boolean} [config.writes]
+   * @param {string[]} [config.repositories] - owner/name: the only repositories the App's installation tokens cover
    * @param {number} [config.restPointsPerMinute]
    * @param {number} [config.graphqlPointsPerMinute]
    * @param {number} [config.cacheBytes]
@@ -68,6 +69,7 @@ export class AppMode {
       privateKeyFile: this.config.privateKeyFile,
       apiUrl: this.apiUrl,
       writes: this.writes,
+      repositories: this.config.repositories,
       fetch: this.config.fetch,
       now: this.config.clock ? () => this.config.clock.now() : undefined
     });
@@ -122,7 +124,8 @@ export class AppMode {
 
   /**
    * The lane for an account: its installation's, or the home installation's
-   * for reads of an account the App isn't installed on.
+   * for reads of an account the App isn't installed on, or that none of the
+   * configured repositories is on.
    * @param {string} [owner] - Defaults to the home account
    * @returns {Promise<{lane: Lane, installed: boolean}>}
    */
@@ -253,7 +256,7 @@ export class LaneCredential {
     try {
       const chosen = await this.appMode.laneFor(owner);
       if (!chosen.installed && path === '/installation/repositories') {
-        throw new LaneRefusal('not-installed', `The App is not installed on ${owner}`, { status: 403 });
+        throw new LaneRefusal('not-installed', this.appMode.app.absence(owner), { status: 403 });
       }
       // The home lane serves an account without an installation for reads
       // only; the lane tells reads from writes (a GraphQL query is a POST).
@@ -342,6 +345,34 @@ export function refusalResponse(refusal) {
 }
 
 /**
+ * The repositories the App's installation tokens are limited to
+ * (PRO_APP_REPOSITORIES): comma-separated, owner/name or a name on the home
+ * account. Set without a name in it, it is a mistake, never "every repository".
+ * @param {Object} env - process.env
+ * @param {string[]} problems - Gets what is wrong with it
+ * @returns {string[]|undefined} owner/name each, or undefined when unset
+ */
+function repositoriesFromEnv(env, problems) {
+  if (env.PRO_APP_REPOSITORIES === undefined) return undefined;
+  const entries = env.PRO_APP_REPOSITORIES.split(',').map(entry => entry.trim()).filter(Boolean);
+  if (!entries.length) problems.push('PRO_APP_REPOSITORIES is set and names no repository: unset it to reach every repository of the installation');
+  const repositories = new Map();
+  for (const entry of entries) {
+    const [, owner = env.PRO_APP_OWNER, name] = /^(?:([A-Za-z0-9-]+)\/)?([\w.-]+)$/.exec(entry) ?? [];
+    if (!name || name === '.' || name === '..') {
+      problems.push(`PRO_APP_REPOSITORIES: '${entry}' is neither owner/name nor the name of a repository on PRO_APP_OWNER`);
+      continue;
+    }
+    repositories.set(`${owner}/${name}`.toLowerCase(), `${owner}/${name}`);
+  }
+  // The home installation also serves the reads of accounts without one.
+  if (repositories.size && env.PRO_APP_OWNER && ![...repositories.keys()].some(name => name.startsWith(`${env.PRO_APP_OWNER.toLowerCase()}/`))) {
+    problems.push(`PRO_APP_REPOSITORIES must name at least one repository on PRO_APP_OWNER (${env.PRO_APP_OWNER})`);
+  }
+  return [...repositories.values()];
+}
+
+/**
  * Read App mode's configuration from the environment.
  * @param {Object} env - process.env
  * @param {Object} [boards] - The board registry, for the board token's board
@@ -382,6 +413,7 @@ export function appModeConfigFromEnv(env, boards = BOARDS) {
     claimAppSlugs: env.PRO_CLAIM_APP_SLUGS?.split(',').map(slug => slug.trim().toLowerCase()).filter(Boolean),
     apiUrl: env.GITHUB_API_URL || DEFAULT_API_URL,
     writes: env.PRO_WRITES === 'true',
+    repositories: repositoriesFromEnv(env, problems),
     restPointsPerMinute: number('PRO_REST_POINTS_PER_MINUTE', DEFAULT_REST_POINTS_PER_MINUTE),
     graphqlPointsPerMinute: number('PRO_GRAPHQL_POINTS_PER_MINUTE', DEFAULT_GRAPHQL_POINTS_PER_MINUTE),
     cacheBytes: number('PRO_CACHE_MB', 64) * 1024 * 1024,

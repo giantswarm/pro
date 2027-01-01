@@ -38,7 +38,7 @@ async function claimContext(issueUrl, credential) {
   const issue = parseIssueRef(issueUrl);
   const { app, organization, config } = credential.appMode;
   const installation = await app.installation(issue.owner);
-  if (!installation) throw new Error(`The workspace GitHub App is not installed on ${issue.owner}.`);
+  if (!installation) throw new Error(`No claim on ${issue.owner}: ${app.absence(issue.owner)}.`);
   const identity = await app.app();
   return {
     issue, organization, installation,

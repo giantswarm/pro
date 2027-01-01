@@ -98,6 +98,34 @@ tests:
           any: true
           content:
             name: OAUTH_ISSUER_URL
+  - it: limits the App to no repositories by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: PRO_APP_REPOSITORIES
+  - it: passes the repositories the App's tokens are limited to
+    set:
+      app.repositories:
+        - repo-a
+        - org-b/repo-b
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PRO_APP_REPOSITORIES
+            value: repo-a,org-b/repo-b
+  - it: refuses an env entry that app.repositories sets too
+    set:
+      app.repositories:
+        - repo-a
+      env:
+        - name: PRO_APP_REPOSITORIES
+          value: repo-b
+    asserts:
+      - failedTemplate:
+          errorMessage: "env sets PRO_APP_REPOSITORIES, which app.repositories sets: keep one"
   - it: passes the App's slug and pro's public URL for persons
     set:
       app.slug: example-app

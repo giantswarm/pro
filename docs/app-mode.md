@@ -32,6 +32,7 @@ by a user account and nothing else.
 | `PRO_APP_PRIVATE_KEY_FILE` | yes | The App's private key, a PEM file mounted from the Secret in pro's namespace. It is read again at each token mint, so a rotated key needs no restart. |
 | `PRO_APP_OWNER` | yes | The home account: the organization or user the App and the boards live on |
 | `PRO_APP_ORGANIZATION` | yes | The organization identified by the configured principal clients |
+| `PRO_APP_REPOSITORIES` | no | The only repositories the installation's tokens cover: comma-separated, `owner/name` or a name on `PRO_APP_OWNER`. Unset, they cover every repository of the installation. See [Repositories](#repositories). |
 | `PRO_CLAIM_APP_SLUGS` | no | Comma-separated App slugs whose claims this workspace accepts. See [Claims](#claims). |
 | `PRO_APP_CALLER_ISSUER` | over HTTP | The installation's Dex, which issues the callers' tokens ([Callers](#callers)) |
 | `PRO_APP_CALLER_AUDIENCE` | over HTTP | pro's own Dex client (chart default `pro`) |
@@ -52,6 +53,35 @@ and `OAUTH_ISSUER_URL` through `app.slug` and `app.publicUrl`.
 replica with strategy `Recreate`. It mounts the key Secret into pro's
 container only. `extraContainers` adds `devctl serve`, and
 `service.extraPorts` exposes its MCP port.
+
+## Repositories
+
+An App is often installed on every repository of an organization, while the
+principal's work needs a few. `PRO_APP_REPOSITORIES` (`app.repositories` in
+the chart) names them. pro then asks GitHub for installation tokens that
+cover these repositories alone. So GitHub itself refuses every other private
+repository, to pro's tools and to `devctl serve`, whose requests go out with
+the same tokens. It doesn't matter how a request names its target: by URL, by
+node ID or in a GraphQL query.
+
+- **At least one repository must be on `PRO_APP_OWNER`.** An account with none
+  listed counts as one the App isn't installed on, and no token is minted for
+  its installation.
+- **A mistake closes the access.** pro refuses to start when the variable is
+  set and names no repository. When GitHub doesn't know one of the names, for
+  example after a rename, it mints no token and every request on that account
+  fails with GitHub's reason.
+- **Public repositories stay readable,** as for everyone.
+- **Permissions of the organization stay as they are.** With Projects read, the
+  principal still reads the organization's boards; GitHub leaves out the
+  content of items from other private repositories.
+- **A parent or blocker in another private repository looks like none.** GitHub
+  leaves it out without saying so: `parent` is `null`, and the blocker is
+  missing from `openBlockedBy`. When a run decides by them, list those
+  repositories too.
+- **Persons aren't limited by it.** Their own grant decides.
+
+While it is unset, pro logs a warning at startup.
 
 ## Network policies
 
@@ -122,7 +152,7 @@ networkPolicy:
 | Pull requests, Checks, Commit statuses, Actions, Contents: read | devctl's PR verdicts, through the lane |
 
 With writes off, pro asks each token for `read` on every permission the
-installation grants. A token minted while writes are off can't write, whatever the App
+installation grants, and [Repositories](#repositories) limits where. A token minted while writes are off can't write, whatever the App
 may do.
 
 A person's user access token can do what both the App and the person may:
@@ -316,8 +346,8 @@ read), `truncated` and `nextCursor`.
 | `status`, `priority`, `fields` | From its item on `board` (on a repository issue board, the same values as `list_issues`). `''`, the unset priority and `{}` when it isn't on the board |
 | `assignee`, `assignees`, `labels` | |
 | `createdAt`, `updatedAt` | `updatedAt` as in `list_issues` |
-| `parent` | `{issue, assignee}` of the parent issue, or `null` |
-| `openBlockedBy` | The open issues that block it: a list of `{issue, title}` |
+| `parent` | `{issue, assignee}` of the parent issue, or `null`, also when the App can't read it |
+| `openBlockedBy` | The open issues that block it: a list of `{issue, title}`, without those the App can't read |
 | `claim` | The winning claim, or `null` |
 
 ## Claims
@@ -398,7 +428,8 @@ pro refuses to start when:
 - the token isn't a classic personal access token (`ghp_…`) whose scopes are
   exactly `repo` and `read:project`. A fine-grained token can't read a user's
   board;
-- the App isn't installed on the board's owner.
+- the App isn't installed on the board's owner, or `PRO_APP_REPOSITORIES` names
+  no repository on it.
 
 **The risk.** A token with only `read:project` sees the board's items without
 their content: no title, no URL, no repository. So the board token needs

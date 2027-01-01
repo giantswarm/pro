@@ -53,13 +53,18 @@ if (process.argv.includes('--self-update')) {
   const appMode = appModeConfig ? new AppMode(appModeConfig) : undefined;
   if (appMode) {
     logger.info(`App mode: acting as GitHub App ${appModeConfig.appId} on ${appModeConfig.homeOwner}, the installation's writes ${appMode.writes ? 'on' : 'off'}`);
+    if (appModeConfig.repositories) {
+      logger.info(`App mode: the installation's tokens cover only ${appModeConfig.repositories.join(', ')}`);
+    } else {
+      logger.warn('App mode: PRO_APP_REPOSITORIES is unset, so the principal reaches every repository of the App\'s installations');
+    }
     if (appMode.boardToken) {
       // The token's scopes and the board's owner are checked before pro serves anything.
       try {
         await appMode.boardToken.ready();
         // The board's items show only from the App's repositories on its owner.
         if (!await appMode.app.installation(appMode.boardToken.owner)) {
-          throw new Error(`the App is not installed on ${appMode.boardToken.owner}, the owner of ${appMode.boardToken.board}`);
+          throw new Error(`${appMode.app.absence(appMode.boardToken.owner)}, the owner of ${appMode.boardToken.board}`);
         }
       } catch (error) {
         logger.error(`Board token: ${error.message}`);

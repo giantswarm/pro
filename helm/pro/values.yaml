@@ -96,6 +96,13 @@ app:
   id: ""
   owner: ""
   organization: ""
+  # The only repositories the principal reaches through the App, each
+  # owner/name or a name on `owner`: every installation token is minted for
+  # these alone, so GitHub refuses the App's other private repositories to pro
+  # and to devctl serve. Empty, the tokens cover every repository of the
+  # installation (docs/app-mode.md#repositories).
+  # @schema item: string
+  repositories: []
   # The App's slug: a person's bearer must be their user access token of this
   # App (docs/app-mode.md#persons). pro reads it from GET /app at the first
   # person's call; set, it must match and stands in while GET /app fails.

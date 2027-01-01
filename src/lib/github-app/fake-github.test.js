@@ -9,7 +9,8 @@
  * A person's user access token of an App (ghu_) reads and writes what both the
  * person and the App's installation on the account reach, and lists only its
  * App's installations; its comments are the person's, through the App.
- * Every request is recorded, with the token it carried.
+ * A token minted for named repositories is refused every other one, each
+ * taken as private. Every request is recorded, with the token it carried.
  *
  * Named *.test.js so it is never published; its own test below checks the
  * conditional behaviour the other tests rely on.
@@ -32,6 +33,8 @@ export function appKeyPair() {
 
 const etagOf = body => `W/"${createHash('sha1').update(body).digest('hex')}"`;
 
+const includesName = (names, name) => names.some(known => known.toLowerCase() === name.toLowerCase());
+
 /** The query key a board field filters by, as GitHub's Projects filter names it. */
 const queryKey = name => name.toLowerCase().replace(/\s+/g, '-');
 
@@ -48,7 +51,7 @@ export class FakeGitHub {
   constructor() {
     this.apps = new Map();          // appId -> { publicKey, slug, id }
     this.installations = new Map(); // account login (lower) -> { id, appId, account, type, permissions }
-    this.tokens = new Map();        // token -> { installationId, permissions }
+    this.tokens = new Map();        // token -> { installationId, permissions, repositories? }
     this.classicTokens = new Map(); // ghp_ token -> { login, scopes, contentless?, exhausted? }
     this.userTokens = new Map();    // ghu_ token -> { id, login, appId, repositories? }
     this.budget = new Map();        // installationId -> { core, graphql } used
@@ -362,9 +365,12 @@ export class FakeGitHub {
       if (mint && req.method === 'POST') {
         const found = [...this.installations.values()].find(i => String(i.id) === mint[1] && i.appId === String(app.id));
         if (!found) return send(404, { message: 'Not Found' });
-        const requested = body ? JSON.parse(body).permissions : undefined;
+        const { permissions: requested, repositories } = body ? JSON.parse(body) : {};
+        if (repositories && !repositories.every(name => includesName(found.repositories, name))) {
+          return send(422, { message: 'There is at least one repository that does not exist or is not accessible to the parent installation.' });
+        }
         const value = `ghs_${found.id}_${++this.tokenCount}`;
-        this.tokens.set(value, { installationId: found.id, permissions: requested ?? found.permissions });
+        this.tokens.set(value, { installationId: found.id, permissions: requested ?? found.permissions, repositories });
         return send(201, { token: value, expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: requested ?? found.permissions });
       }
       return send(404, { message: 'Not Found' });
@@ -392,6 +398,10 @@ export class FakeGitHub {
       'x-ratelimit-resource': resource
     });
 
+    const reaches = name => !grant.repositories || includesName(grant.repositories, name);
+    const repository = /^\/repos\/[^/]+\/([^/]+)/.exec(url.pathname)?.[1];
+    if (repository && !reaches(repository)) return send(404, { message: 'Not Found' });
+
     if (url.pathname === '/graphql') {
       used.graphql++;
       const { query, variables } = JSON.parse(body);
@@ -411,7 +421,7 @@ export class FakeGitHub {
         return send(200, { data: { setIssueStatus: { issue: { id: issue.node_id } } } }, limitHeaders());
       }
       if (query.includes('... on Issue { url }')) {
-        const issue = [...this.issues.values()].find(i => i.node_id === variables.id && !i.pull_request);
+        const issue = [...this.issues].find(([ref, i]) => i.node_id === variables.id && !i.pull_request && reaches(/\/([^#]+)#/.exec(ref)[1]))?.[1];
         return send(200, { data: { node: issue ? { url: issue.html_url } : null } }, limitHeaders());
       }
       if (/projectItems/.test(query)) {
@@ -501,7 +511,7 @@ export class FakeGitHub {
     if (url.pathname === '/installation/repositories') {
       if (person) return send(403, { message: 'You must authenticate with an installation access token in order to list repositories for an installation.' });
       const install = [...this.installations.values()].find(i => i.id === grant.installationId);
-      const repos = install.repositories.map(name => ({ name, owner: { login: install.account } }));
+      const repos = install.repositories.filter(reaches).map(name => ({ name, owner: { login: install.account } }));
       return paged(repos, repositories => ({ total_count: repos.length, repositories }));
     }
 
